@@ -1,0 +1,1787 @@
+'use strict';
+
+const REFRESH_MS = 30 * 60 * 1000;
+const AIRSHOW_START = '2026-12-07';
+const AIRSHOW_END = '2026-12-13';
+const AIRSHOW_HOUR_START = 10;
+const AIRSHOW_HOUR_END = 15;
+const AIRSHOW_TIME_LABEL = '10:30–15:30';
+
+const MODELS = [
+  { key: 'best', label: '综合' },
+  { key: 'ecmwf', label: 'ECMWF' },
+  { key: 'gfs', label: 'GFS' },
+  { key: 'metno', label: 'MET Norway' },
+  { key: 'ukmo', label: 'UKMO' },
+  { key: 'cma', label: 'CMA' },
+];
+
+const RISK_LOW = { key: 'low', label: '低', suit: '适宜' };
+const RISK_FAIR = { key: 'fair', label: '较低', suit: '基本适宜' };
+const RISK_MID = { key: 'mid', label: '中', suit: '部分受限' };
+const RISK_HIGH = { key: 'high', label: '较高', suit: '明显受限' };
+const RISK_SEVERE = { key: 'severe', label: '高', suit: '不宜' };
+
+const PROFILES = {
+  mixed: {
+    key: 'mixed',
+    label: '综合',
+    short: '综',
+    note: '综合取最宽松可实施科目，特技限制另列',
+    thresholds: { ceiling: 200, vis: 2, gust: 55, xw: 25 },
+  },
+  aerobatic: {
+    key: 'aerobatic',
+    label: '特技',
+    short: '特',
+    note: '特技机动、单机或小编队',
+    thresholds: { ceiling: 450, vis: 5, gust: 40, xw: 18 },
+    scoring: {
+      ceiling: [[150, 50], [300, 35], [450, 20], [600, 8]],
+      vis: [[1.5, 45], [3, 35], [5, 25], [8, 12]],
+      gust: [[55, 28], [45, 18], [35, 9]],
+      xw: [[25, 25], [18, 12], [12, 4]],
+      precip: [[4, 18], [1, 10], [0.1, 4]],
+      cape: [[1200, 12], [600, 5]],
+    },
+  },
+  flyby: {
+    key: 'flyby',
+    label: '通场/编队',
+    short: '通',
+    note: '通场、编队与低空展示',
+    thresholds: { ceiling: 300, vis: 3, gust: 50, xw: 22 },
+    scoring: {
+      ceiling: [[100, 45], [200, 30], [300, 15], [450, 6]],
+      vis: [[1, 40], [2, 30], [3.5, 18], [6, 8]],
+      gust: [[65, 25], [50, 15], [40, 7]],
+      xw: [[30, 22], [22, 10], [15, 3]],
+      precip: [[6, 16], [2, 8], [0.2, 3]],
+      cape: [[1500, 10], [800, 4]],
+    },
+  },
+  nonAero: {
+    key: 'nonAero',
+    label: '非特技',
+    short: '非',
+    note: '运输机、直升机与非机动展示',
+    thresholds: { ceiling: 200, vis: 2, gust: 55, xw: 25 },
+    scoring: {
+      ceiling: [[80, 45], [150, 30], [250, 15], [400, 6]],
+      vis: [[0.8, 40], [1.5, 30], [3, 18], [5, 8]],
+      gust: [[70, 22], [55, 14], [45, 6]],
+      xw: [[35, 20], [25, 9], [18, 3]],
+      precip: [[8, 14], [3, 7], [0.3, 3]],
+      cape: [[1800, 8], [1000, 4]],
+    },
+  },
+};
+
+const PROFILE_LIST = [PROFILES.mixed, PROFILES.aerobatic, PROFILES.flyby, PROFILES.nonAero];
+
+const WX_TEXT = {
+  0: '晴', 1: '大部晴朗', 2: '多云', 3: '阴',
+  45: '雾', 48: '雾凇',
+  51: '小毛毛雨', 53: '毛毛雨', 55: '浓毛毛雨',
+  56: '冻毛毛雨', 57: '浓冻毛毛雨',
+  61: '小雨', 63: '中雨', 65: '大雨',
+  66: '冻雨', 67: '强冻雨',
+  71: '小雪', 73: '中雪', 75: '大雪', 77: '雪粒',
+  80: '小阵雨', 81: '阵雨', 82: '强阵雨',
+  85: '小阵雪', 86: '强阵雪',
+  95: '雷暴', 96: '雷暴伴冰雹', 99: '强雷暴伴冰雹',
+};
+
+const FACTOR_TEXT = {
+  ceiling: '低云',
+  vis: '低能见度',
+  gust: '强阵风',
+  crosswind: '侧风',
+  precip: '降水',
+  ts: '雷暴',
+};
+
+const WD = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+const STATE = {
+  data: null,
+  analysis: {},
+  ai: null,
+  aiLoading: false,
+  aiError: null,
+  model: 'best',
+  profile: 'mixed',
+  selectedDate: null,
+  hourMode: 'all',
+  lastUpdate: null,
+  nextRefresh: 0,
+  loading: false,
+  error: null,
+  stats: null,
+  messages: [],
+  boardError: null,
+  boardPage: 1,
+  boardPages: 1,
+  boardTotal: 0,
+};
+
+const $ = (selector) => document.querySelector(selector);
+const $$ = (selector) => Array.from(document.querySelectorAll(selector));
+
+/* ---------- small helpers ---------- */
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[ch]));
+}
+
+function num(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function pad2(value) {
+  return String(Math.max(0, Math.min(99, Math.floor(value)))).padStart(2, '0');
+}
+
+function monthDay(dateStr) {
+  const parts = dateStr.split('-');
+  return `${Number(parts[1])}/${Number(parts[2])}`;
+}
+
+function weekday(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+}
+
+function shanghaiNow() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', hour12: false,
+  }).formatToParts(new Date());
+  const get = (type) => parts.find((p) => p.type === type)?.value;
+  let hour = Number(get('hour'));
+  if (hour === 24) hour = 0;
+  return { date: `${get('year')}-${get('month')}-${get('day')}`, hour };
+}
+
+function formatDateTime(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+}
+
+function metarTime(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleTimeString('zh-CN', {
+    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+}
+
+function dateRange(start, end) {
+  const [y, m, d] = start.split('-').map(Number);
+  const cursor = new Date(Date.UTC(y, m - 1, d));
+  const endTime = Date.parse(`${end}T00:00:00Z`);
+  const out = [];
+  while (cursor.getTime() <= endTime) {
+    out.push(cursor.toISOString().slice(0, 10));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return out;
+}
+
+function mean(values) {
+  if (!values.length) return 0;
+  return values.reduce((a, b) => a + b, 0) / values.length;
+}
+
+function wxText(code) {
+  return WX_TEXT[code] ?? '—';
+}
+
+/* ---------- aviation math ---------- */
+
+function angleDiff(a, b) {
+  let diff = Math.abs(a - b) % 360;
+  if (diff > 180) diff = 360 - diff;
+  return diff;
+}
+
+function crosswind(windDir, speed, gust) {
+  if (windDir == null) return { runway: '—', xw: null, xwGust: null };
+  const d1 = angleDiff(windDir, 47);
+  const d2 = angleDiff(windDir, 227);
+  const runway = d1 <= d2 ? '05' : '23';
+  const heading = runway === '05' ? 47 : 227;
+  const factor = Math.abs(Math.sin((angleDiff(windDir, heading) * Math.PI) / 180));
+  const speedValue = speed != null ? (speed * factor) / 1.852 : null;
+  const gustValue = (gust ?? speed) != null ? ((gust ?? speed) * factor) / 1.852 : null;
+  return { runway, xw: speedValue, xwGust: gustValue };
+}
+
+function flightCategory(visKm, ceilingM) {
+  const visSm = visKm == null ? null : visKm / 1.609;
+  const ceilFt = ceilingM == null ? null : ceilingM / 0.3048;
+  if ((ceilFt != null && ceilFt < 500) || (visSm != null && visSm < 1)) return 'LIFR';
+  if ((ceilFt != null && ceilFt < 1000) || (visSm != null && visSm < 3)) return 'IFR';
+  if ((ceilFt != null && ceilFt <= 3000) || (visSm != null && visSm <= 5)) return 'MVFR';
+  return 'VFR';
+}
+
+function scoreHour(metrics, profileKey = 'mixed') {
+  if (profileKey === 'mixed') {
+    return Math.max(
+      scoreHour(metrics, 'aerobatic'),
+      scoreHour(metrics, 'flyby'),
+      scoreHour(metrics, 'nonAero'),
+    );
+  }
+
+  const profile = PROFILES[profileKey] || PROFILES.flyby;
+  const { ceiling, visKm, gust, wind, xwGust, precip, code, cape } = metrics;
+  const tiers = profile.scoring;
+  let score = 100;
+
+  if (ceiling != null) {
+    for (const [limit, penalty] of tiers.ceiling) {
+      if (ceiling < limit) {
+        score -= penalty;
+        break;
+      }
+    }
+  }
+
+  if (visKm != null) {
+    for (const [limit, penalty] of tiers.vis) {
+      if (visKm < limit) {
+        score -= penalty;
+        break;
+      }
+    }
+  }
+
+  const g = gust ?? wind;
+  if (g != null) {
+    for (const [limit, penalty] of tiers.gust) {
+      if (g > limit) {
+        score -= penalty;
+        break;
+      }
+    }
+  }
+
+  if (xwGust != null) {
+    for (const [limit, penalty] of tiers.xw) {
+      if (xwGust > limit) {
+        score -= penalty;
+        break;
+      }
+    }
+  }
+
+  if (precip != null) {
+    for (const [limit, penalty] of tiers.precip) {
+      if (precip >= limit) {
+        score -= penalty;
+        break;
+      }
+    }
+  }
+
+  if ([95, 96, 99].includes(code)) score -= 45;
+  else if ([80, 81, 82].includes(code)) score -= 8;
+
+  if (cape != null) {
+    for (const [limit, penalty] of tiers.cape) {
+      if (cape > limit) {
+        score -= penalty;
+        break;
+      }
+    }
+  }
+
+  if ([95, 96, 99].includes(code)) score = Math.min(score, 20);
+
+  return Math.max(0, Math.min(100, Math.round(score)));
+}
+
+function profileScores(metrics) {
+  const scores = {};
+  for (const profile of PROFILE_LIST) scores[profile.key] = scoreHour(metrics, profile.key);
+  return scores;
+}
+
+function riskOf(score) {
+  if (score >= 85) return RISK_LOW;
+  if (score >= 70) return RISK_FAIR;
+  if (score >= 55) return RISK_MID;
+  if (score >= 40) return RISK_HIGH;
+  return RISK_SEVERE;
+}
+
+function cellClass(kind, value, profileKey = STATE.profile) {
+  if (value == null) return '';
+  const profile = PROFILES[profileKey] || PROFILES.flyby;
+  const tiers = profile.scoring || PROFILES.nonAero.scoring;
+
+  if (kind === 'ceiling') {
+    const [severe, high, mid, fair] = tiers.ceiling.map(([limit]) => limit);
+    if (value < severe) return 'rv-severe';
+    if (value < high) return 'rv-high';
+    if (value < mid) return 'rv-mid';
+    if (value < fair) return 'rv-fair';
+    return 'rv-low';
+  }
+  if (kind === 'vis') {
+    const [severe, high, mid, fair] = tiers.vis.map(([limit]) => limit);
+    if (value < severe) return 'rv-severe';
+    if (value < high) return 'rv-high';
+    if (value < mid) return 'rv-mid';
+    if (value < fair) return 'rv-fair';
+    return 'rv-low';
+  }
+  if (kind === 'gust') {
+    const [severe, high, mid] = tiers.gust.map(([limit]) => limit);
+    if (value > severe) return 'rv-severe';
+    if (value > high) return 'rv-high';
+    if (value > mid) return 'rv-mid';
+    return 'rv-low';
+  }
+  if (kind === 'xw') {
+    const [severe, high, mid] = tiers.xw.map(([limit]) => limit);
+    if (value > severe) return 'rv-severe';
+    if (value > high) return 'rv-high';
+    if (value > mid) return 'rv-mid';
+    return 'rv-low';
+  }
+  if (kind === 'precip') {
+    const [severe, high, mid] = tiers.precip.map(([limit]) => limit);
+    if (value >= severe) return 'rv-severe';
+    if (value >= high) return 'rv-high';
+    if (value >= mid) return 'rv-mid';
+    return 'rv-low';
+  }
+  if (kind === 'ts') {
+    return value > 0 ? 'rv-high' : 'rv-low';
+  }
+  return '';
+}
+
+/* ---------- analysis ---------- */
+
+function analyzeModel(forecast, profileKey = STATE.profile) {
+  const hourly = forecast?.hourly;
+  if (!hourly || !Array.isArray(hourly.time)) return { hours: [], days: new Map() };
+
+  const pick = (key, index) => (Array.isArray(hourly[key]) ? num(hourly[key][index]) : null);
+  const hours = [];
+
+  for (let i = 0; i < hourly.time.length; i += 1) {
+    const time = hourly.time[i];
+    const date = time.slice(0, 10);
+    const hour = Number(time.slice(11, 13));
+
+    const temp = pick('temperature_2m', i);
+    const dewp = pick('dew_point_2m', i);
+    const lcl = temp != null && dewp != null ? 125 * Math.max(0, temp - dewp) : null;
+    const lowCloud = pick('cloud_cover_low', i);
+    const ceiling = lowCloud != null && lowCloud >= 25 && lcl != null
+      ? Math.min(Math.max(20, lcl), 5000)
+      : null;
+    const visRaw = pick('visibility', i);
+    const visKm = visRaw != null ? visRaw / 1000 : null;
+    const wind = pick('wind_speed_10m', i);
+    const gust = pick('wind_gusts_10m', i);
+    const windDir = pick('wind_direction_10m', i);
+    const precip = pick('precipitation', i) ?? 0;
+    const code = pick('weather_code', i) ?? 0;
+    const cape = pick('cape', i);
+    const cw = crosswind(windDir, wind, gust);
+    const flight = flightCategory(visKm, ceiling);
+    const metrics = {
+      ceiling, visKm, gust, wind, xwGust: cw.xwGust, precip, code, cape,
+    };
+    const scores = profileScores(metrics);
+    const score = scores[profileKey] ?? scores.flyby;
+    const risk = riskOf(score);
+
+    hours.push({
+      time, date, hour, temp, dewp, lcl, lowCloud, ceiling, visKm,
+      wind, gust, windDir, precip, code, cape, cw, flight, score, risk, scores,
+      humidity: pick('relative_humidity_2m', i),
+      cloud: pick('cloud_cover', i),
+    });
+  }
+
+  const byDate = new Map();
+  for (const hour of hours) {
+    if (!byDate.has(hour.date)) byDate.set(hour.date, []);
+    byDate.get(hour.date).push(hour);
+  }
+
+  const days = new Map();
+  for (const [date, dayHours] of byDate) {
+    days.set(date, aggregateDay(date, dayHours, profileKey));
+  }
+
+  return { hours, days };
+}
+
+function aggregateDay(date, hours, profileKey = STATE.profile) {
+  const display = hours.filter((h) => h.hour >= AIRSHOW_HOUR_START && h.hour <= AIRSHOW_HOUR_END);
+  const use = display.length ? display : hours;
+  const scores = use.map((h) => h.score);
+  const avg = mean(scores);
+  const min = scores.length ? Math.min(...scores) : 0;
+  const score = Math.round(avg * 0.55 + min * 0.45);
+  let risk = riskOf(score);
+
+  const bases = use.map((h) => h.ceiling).filter((v) => v != null);
+  const viss = use.map((h) => h.visKm).filter((v) => v != null);
+  const gusts = use.map((h) => h.gust ?? h.wind).filter((v) => v != null);
+  const xws = use.map((h) => h.cw.xwGust).filter((v) => v != null);
+  const precs = use.map((h) => h.precip).filter((v) => v != null);
+  const clouds = use.map((h) => h.cloud).filter((v) => v != null);
+  const tsHours = use.filter((h) => [95, 96, 99].includes(h.code)).length;
+  if (tsHours >= 2) risk = RISK_SEVERE;
+  else if (tsHours > 0 && !['high', 'severe'].includes(risk.key)) risk = RISK_HIGH;
+
+  const thresholds = (PROFILES[profileKey] || PROFILES.flyby).thresholds;
+  const keyFactors = {
+    ceiling: use.filter((h) => h.ceiling != null && h.ceiling < thresholds.ceiling).length,
+    vis: use.filter((h) => h.visKm != null && h.visKm < thresholds.vis).length,
+    gust: use.filter((h) => (h.gust ?? h.wind) != null && (h.gust ?? h.wind) > thresholds.gust).length,
+    crosswind: use.filter((h) => h.cw.xwGust != null && h.cw.xwGust > thresholds.xw).length,
+    precip: use.filter((h) => h.precip >= (profileKey === 'aerobatic' ? 1 : 2)).length,
+    ts: tsHours,
+  };
+
+  let bestWindow = null;
+  for (let start = AIRSHOW_HOUR_START; start < AIRSHOW_HOUR_END; start += 1) {
+    const window = use.filter((h) => h.hour >= start && h.hour <= start + 1);
+    if (!window.length) continue;
+    const windowScore = Math.round(mean(window.map((h) => h.score)));
+    if (!bestWindow || windowScore > bestWindow.score) {
+      bestWindow = { start, end: start + 1, score: windowScore };
+    }
+  }
+
+  return {
+    date,
+    hours,
+    score,
+    risk,
+    avg: Math.round(avg),
+    min,
+    baseMin: bases.length ? Math.min(...bases) : null,
+    baseMax: bases.length ? Math.max(...bases) : null,
+    visMin: viss.length ? Math.min(...viss) : null,
+    visMax: viss.length ? Math.max(...viss) : null,
+    gustMax: gusts.length ? Math.max(...gusts) : null,
+    xwMax: xws.length ? Math.max(...xws) : null,
+    precipSum: precs.reduce((a, b) => a + b, 0),
+    cloudMean: clouds.length ? Math.round(mean(clouds)) : null,
+    tsHours,
+    keyFactors,
+    bestWindow,
+    dominant: dominantFactor(keyFactors),
+  };
+}
+
+function profileBreakdown(day) {
+  const use = day.hours.filter((h) => h.hour >= AIRSHOW_HOUR_START && h.hour <= AIRSHOW_HOUR_END);
+  return ['aerobatic', 'flyby', 'nonAero'].map((key) => {
+    const scores = use.map((h) => h.scores?.[key] ?? scoreHour({ ...h, xwGust: h.cw?.xwGust }, key));
+    const avg = scores.length ? mean(scores) : 0;
+    const min = scores.length ? Math.min(...scores) : 0;
+    const score = Math.round(avg * 0.55 + min * 0.45);
+    const ts = use.some((h) => [95, 96, 99].includes(h.code));
+    let risk = riskOf(score);
+    if (ts && !['high', 'severe'].includes(risk.key)) risk = RISK_HIGH;
+    if (ts && use.filter((h) => [95, 96, 99].includes(h.code)).length >= 2) risk = RISK_SEVERE;
+    return { key, label: PROFILES[key].label, score, risk };
+  });
+}
+
+function dominantFactor(keyFactors) {
+  if (keyFactors.ts > 0) return 'ts';
+  let best = null;
+  for (const [key, value] of Object.entries(keyFactors)) {
+    if (value > 0 && (!best || value > best.value)) best = { key, value };
+  }
+  return best ? best.key : null;
+}
+
+function dominantText(key) {
+  return key ? FACTOR_TEXT[key] : '综合气象条件';
+}
+
+function riskSentence(key, profileKey = STATE.profile) {
+  const label = PROFILES[profileKey]?.label || '综合';
+  if (key === 'low') return `${label}标准下条件良好，各类展示均可安排。`;
+  if (key === 'fair') return `${label}标准下基本可用，个别时段可微调高度或编队。`;
+  if (key === 'mid') return `${label}标准下部分科目受限，低云、能见度或阵风是主要变量。`;
+  if (key === 'high') return `${label}标准下多数科目明显受限，建议压缩或顺延高敏感科目。`;
+  return `${label}标准下不宜安排飞行展示，取消或大幅调整概率高。`;
+}
+
+function adviceFor(day) {
+  const map = {
+    ceiling: '优先关注云底；低云会直接压缩特技与编队高度。',
+    vis: '优先关注能见度；轻雾或降水会拉大目视间隔。',
+    gust: '优先关注阵风与湍流；编队和低空动作更敏感。',
+    crosswind: '优先关注侧风；起降方向与低空通场会受限。',
+    precip: '优先关注降水；跑道湿滑并伴随能见度下降。',
+    ts: '优先关注雷暴；雷雨、下击暴流和风切变是停飞项。',
+  };
+  return map[day.dominant] || '关注云底、能见度、阵风三项核心指标。';
+}
+
+function dayNarrative(day) {
+  const bits = [];
+  const midday = day.hours.find((h) => h.hour === 12) || day.hours[0];
+  bits.push(`天气以${wxText(midday?.code ?? 0)}为主。`);
+  if (day.baseMin != null) {
+    bits.push(`航展时段估算云底约 ${Math.round(day.baseMin)}–${Math.round(day.baseMax)} m。`);
+  }
+  if (day.visMin != null) {
+    bits.push(`能见度 ${day.visMin.toFixed(1)}–${day.visMax.toFixed(1)} km。`);
+  }
+  if (day.gustMax != null) {
+    bits.push(`阵风最高约 ${Math.round(day.gustMax)} km/h。`);
+  }
+  if (day.xwMax != null) {
+    bits.push(`侧风峰值约 ${Math.round(day.xwMax)} kt。`);
+  }
+  bits.push(`时段降水合计约 ${day.precipSum.toFixed(1)} mm${day.tsHours ? `，${day.tsHours} 个小时可能出现雷暴` : ''}。`);
+  bits.push(riskSentence(day.risk.key, STATE.profile));
+  if (STATE.profile === 'mixed') {
+    const rows = profileBreakdown(day);
+    const aero = rows.find((item) => item.key === 'aerobatic');
+    const non = rows.find((item) => item.key === 'nonAero');
+    if (aero && non && aero.risk.key !== non.risk.key) {
+      bits.push(`分科目看，特技${aero.risk.suit}，非特技${non.risk.suit}。`);
+    }
+  }
+  if (day.bestWindow) {
+    bits.push(`相对最佳窗口约 ${pad2(day.bestWindow.start)}–${pad2(day.bestWindow.end + 1)} 时。`);
+  }
+  return bits.join('');
+}
+
+/* ---------- charts ---------- */
+
+function createChart(container, options) {
+  if (!container) return;
+  const { title, labels, series, leftMax, rightMax, leftUnit, rightUnit, highlight } = options;
+  const width = 760;
+  const height = 250;
+  const padL = 58;
+  const padR = 58;
+  const padT = 30;
+  const padB = 36;
+  const x0 = padL;
+  const x1 = width - padR;
+  const y0 = padT;
+  const y1 = height - padB;
+  const count = labels.length;
+
+  if (!count) {
+    container.innerHTML = `<div class="chart-title"><h4>${esc(title)}</h4></div><p class="empty">暂无可绘制的时段。</p>`;
+    return;
+  }
+
+  const px = (index) => (count <= 1 ? (x0 + x1) / 2 : x0 + ((x1 - x0) * index) / (count - 1));
+  const py = (value, axis) => {
+    const max = axis === 'right' ? rightMax : leftMax;
+    const ratio = Math.max(0, Math.min(1, (value == null ? 0 : value) / max));
+    return y1 - (y1 - y0) * ratio;
+  };
+
+  const grid = [0, 0.25, 0.5, 0.75, 1];
+  let gridMarkup = '';
+  for (const tick of grid) {
+    const y = y1 - (y1 - y0) * tick;
+    gridMarkup += `<line x1="${x0}" y1="${y.toFixed(1)}" x2="${x1}" y2="${y.toFixed(1)}" class="gridline"/>`;
+    gridMarkup += `<text x="${x0 - 10}" y="${(y + 4).toFixed(1)}" class="axis" text-anchor="end">${Math.round(leftMax * tick)}</text>`;
+    gridMarkup += `<text x="${x1 + 10}" y="${(y + 4).toFixed(1)}" class="axis" text-anchor="start">${Math.round(rightMax * tick)}</text>`;
+  }
+
+  let bandMarkup = '';
+  if (highlight) {
+    const startLabel = pad2(highlight.start);
+    const endLabel = pad2(highlight.end);
+    const startIndex = labels.indexOf(startLabel);
+    const endIndex = labels.lastIndexOf(endLabel);
+    if (startIndex >= 0 && endIndex >= startIndex) {
+      const stepX = count > 1 ? (x1 - x0) / (count - 1) : 0;
+      const bandX0 = px(startIndex) + stepX / 2;
+      const bandX1 = px(endIndex) + stepX / 2;
+      bandMarkup = `<rect x="${bandX0.toFixed(1)}" y="${y0}" width="${Math.max(0, bandX1 - bandX0).toFixed(1)}" height="${(y1 - y0).toFixed(1)}" class="chart-band"/>`;
+    }
+  }
+
+  const step = Math.max(1, Math.ceil(count / 7));
+  let xLabels = '';
+  for (let i = 0; i < count; i += step) {
+    xLabels += `<text x="${px(i).toFixed(1)}" y="${y1 + 20}" class="axis" text-anchor="middle">${esc(labels[i])}</text>`;
+  }
+
+  let paths = '';
+  let dots = '';
+  for (const item of series) {
+    let d = '';
+    let pen = false;
+    item.values.forEach((value, index) => {
+      if (value == null) {
+        pen = false;
+        return;
+      }
+      const x = px(index);
+      const y = py(value, item.axis);
+      d += `${pen ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)} `;
+      pen = true;
+    });
+    paths += `<path d="${d.trim()}" fill="none" stroke="${item.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+
+    item.values.forEach((value, index) => {
+      if (value == null) return;
+      const x = px(index);
+      const y = py(value, item.axis);
+      const digits = item.unit === 'km' ? 1 : 0;
+      dots += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.6" fill="${item.color}">`
+        + `<title>${esc(labels[index])}:00 · ${esc(item.label)} ${value.toFixed(digits)} ${esc(item.unit)}</title>`
+        + '</circle>';
+    });
+  }
+
+  const legend = series.map((item) => (
+    `<span class="lg"><i style="background:${item.color}"></i>${esc(item.label)}（${esc(item.unit)}）</span>`
+  )).join('');
+
+  container.innerHTML = `
+    <div class="chart-title">
+      <h4>${esc(title)}</h4>
+      <div class="legend">${legend}</div>
+    </div>
+    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(title)}趋势图">
+      ${bandMarkup}
+      ${gridMarkup}
+      ${xLabels}
+      ${paths}
+      ${dots}
+      <text x="${x0}" y="16" class="axis-strong">${esc(leftUnit)}</text>
+      <text x="${x1}" y="16" class="axis-strong" text-anchor="end">${esc(rightUnit)}</text>
+    </svg>
+  `;
+}
+
+/* ---------- rendering ---------- */
+
+function renderRailWind() {
+  const text = $('#railWindText');
+  const needle = $('#railWindNeedle');
+  const wrap = $('#railWind');
+  if (!text || !needle) return;
+
+  const analysis = STATE.analysis[STATE.model];
+  const now = shanghaiNow();
+  const day = analysis?.days.get(now.date);
+  const hours = day?.hours || [];
+  let hour = hours.find((item) => item.hour === now.hour);
+  if (!hour && hours.length) {
+    hour = hours.reduce((best, item) => (
+      Math.abs(item.hour - now.hour) < Math.abs(best.hour - now.hour) ? item : best
+    ), hours[0]);
+  }
+
+  if (!hour || hour.windDir == null) {
+    text.textContent = 'WIND --';
+    needle.style.transform = 'rotate(0deg)';
+    if (wrap) wrap.removeAttribute('title');
+    return;
+  }
+
+  const dir = Math.round(hour.windDir) % 360;
+  const speed = hour.wind != null ? Math.round(hour.wind) : null;
+  const gust = hour.gust != null && hour.gust >= (hour.wind ?? 0) + 4 ? ` G${Math.round(hour.gust)}` : '';
+  text.textContent = `WIND ${String(dir).padStart(3, '0')}° / ${speed ?? '--'}${gust}`;
+  needle.style.transform = `rotate(${dir}deg)`;
+  if (wrap) {
+    wrap.title = `当前风：${String(dir).padStart(3, '0')}° ${speed ?? '--'} km/h${gust ? `，阵风 ${Math.round(hour.gust)} km/h` : ''}`;
+  }
+}
+
+function renderHeader() {
+  const data = STATE.data;
+  if (!data) return;
+
+  const profileSwitch = $('#profileSwitch');
+  if (profileSwitch) {
+    profileSwitch.innerHTML = PROFILE_LIST
+      .map((profile) => `<button type="button" class="chip ${STATE.profile === profile.key ? 'active' : ''}" data-profile="${profile.key}" aria-pressed="${STATE.profile === profile.key}">${profile.label}</button>`)
+      .join('');
+    profileSwitch.querySelectorAll('[data-profile]').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (STATE.profile === button.dataset.profile) return;
+        STATE.profile = button.dataset.profile;
+        buildAnalyses();
+        renderAll();
+      });
+    });
+  }
+
+  const modelSwitch = $('#modelSwitch');
+  if (modelSwitch) {
+    modelSwitch.innerHTML = MODELS
+      .filter((model) => STATE.analysis[model.key])
+      .map((model) => `<button type="button" class="chip ${STATE.model === model.key ? 'active' : ''}" data-model="${model.key}" aria-pressed="${STATE.model === model.key}">${model.label}</button>`)
+      .join('');
+    modelSwitch.querySelectorAll('[data-model]').forEach((button) => {
+      button.addEventListener('click', () => {
+        STATE.model = button.dataset.model;
+        renderAll();
+      });
+    });
+  }
+
+  const live = $('#liveText');
+  if (live) {
+    if (STATE.error) live.textContent = '数据获取失败';
+    else if (data.stale) live.textContent = '数据可能过期';
+    else live.textContent = data.cached ? '定时快照 · 每 30 分钟' : '刚更新';
+  }
+
+  const dot = $('.dot');
+  if (dot) {
+    dot.classList.toggle('err', Boolean(STATE.error));
+    dot.classList.toggle('warn', !STATE.error && Boolean(data.stale));
+  }
+
+  renderRailWind();
+}
+
+function renderVerdict() {
+  const analysis = STATE.analysis[STATE.model];
+  const el = $('#verdictMain');
+  const factsEl = $('#verdictFacts');
+  if (!el || !analysis) return;
+
+  const coreDays = [...analysis.days.values()]
+    .filter((day) => day.date >= AIRSHOW_START && day.date <= AIRSHOW_END);
+
+  if (!coreDays.length) {
+    el.innerHTML = '<div class="eyebrow">航展核心期</div><h2>当前数据尚未覆盖 12 月 7—13 日</h2><p>请稍后刷新，或检查数据窗口。</p>';
+    if (factsEl) factsEl.innerHTML = '';
+    return;
+  }
+
+  const sorted = [...coreDays].sort((a, b) => b.score - a.score);
+  const best = sorted[0];
+  const worst = sorted[sorted.length - 1];
+  const today = analysis.days.get(shanghaiNow().date);
+
+  el.innerHTML = `
+    <div class="eyebrow">航展核心期研判 · 12 月 7—13 日 · ${esc(PROFILES[STATE.profile].label)}标准</div>
+    <h2>${monthDay(best.date)} 相对最有利，${monthDay(worst.date)} 风险最高</h2>
+    <p>评估口径：${esc(PROFILES[STATE.profile].note)}。${monthDay(best.date)}（${weekday(best.date)}）条件相对最好，适配分 ${best.score}；${monthDay(worst.date)}（${weekday(worst.date)}）受${dominantText(worst.dominant)}影响，适配分 ${worst.score}。${['high', 'severe'].includes(worst.risk.key) ? '高风险时段建议提前准备顺延或缩减方案。' : '整体可按计划安排，临近再跟踪短时变化。'}</p>
+    <div class="verdict-chips">
+      <span class="badge rk-${best.risk.key}">最有利 · ${monthDay(best.date)}</span>
+      <span class="badge rk-${worst.risk.key}">最高风险 · ${monthDay(worst.date)}</span>
+      <span class="badge rk-na">${today ? `今日 · ${today.risk.label}风险` : '今日不在窗口内'}</span>
+    </div>
+  `;
+
+  if (factsEl) {
+    factsEl.innerHTML = `
+      ${factCard('最有利窗口', `${monthDay(best.date)} ${weekday(best.date)}`, `${best.risk.suit} · 适配分 ${best.score}`, best.risk.key, 'runway')}
+      ${factCard('最高风险日', `${monthDay(worst.date)} ${weekday(worst.date)}`, `${dominantText(worst.dominant)}为主 · 适配分 ${worst.score}`, worst.risk.key, 'alert')}
+      ${factCard('当前状态', today ? `${monthDay(today.date)} ${weekday(today.date)}` : '不在窗口', today ? `${today.risk.label}风险 · ${today.risk.suit}` : '—', today ? today.risk.key : 'na', 'clock')}
+      ${factCard('评估标准', PROFILES[STATE.profile].label, PROFILES[STATE.profile].note, 'na', 'gauge')}
+    `;
+  }
+}
+
+function factIcon(kind) {
+  const icons = {
+    runway: '<path d="M6 21 9 3M18 21 15 3"/><path d="M8 7h8M8 12h8M8 17h8"/>',
+    alert: '<path d="M12 3l9 17H3L12 3z"/><path d="M12 9v5M12 17h.01"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    gauge: '<path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4-5"/><path d="M5 16h14"/>',
+  };
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[kind] || icons.gauge}</svg>`;
+}
+
+function factCard(label, value, note, riskKey, icon = 'gauge') {
+  return `<div class="fact rk-${esc(riskKey)}">
+    <span class="fact-label"><span class="fact-icon">${factIcon(icon)}</span>${esc(label)}</span>
+    <span class="fact-value">${esc(value)}</span>
+    <span class="fact-note">${esc(note)}</span>
+  </div>`;
+}
+
+function renderStrip() {
+  const analysis = STATE.analysis[STATE.model];
+  const data = STATE.data;
+  const el = $('#daystrip');
+  if (!analysis || !data || !el) return;
+
+  const dates = dateRange(data.window.start, data.window.end);
+  const now = shanghaiNow();
+  const title = $('#stripTitle');
+  if (title) title.textContent = `逐日总览 · ${PROFILES[STATE.profile].label}标准`;
+
+  el.innerHTML = dates.map((date) => {
+    const day = analysis.days.get(date);
+    const risk = day ? day.risk : { key: 'na', label: '—', suit: '无数据' };
+    const selected = STATE.selectedDate === date;
+    const isPast = date < now.date;
+    const score = day ? day.score : 0;
+    let catMarkup = '';
+    if (day) {
+      const breakdown = profileBreakdown(day);
+      const suitable = breakdown.filter((item) => ['low', 'fair'].includes(item.risk.key));
+      const catTitle = breakdown.map((item) => `${item.label}：${item.risk.suit}`).join('；');
+      catMarkup = suitable.length
+        ? `<span class="day-cats ok" title="${esc(catTitle)}">适宜 ${esc(suitable.map((item) => PROFILES[item.key].short).join('/'))}</span>`
+        : `<span class="day-cats none" title="${esc(catTitle)}">无适宜科目</span>`;
+    }
+    return `<button type="button" class="day rk-${risk.key} ${selected ? 'selected' : ''} ${isPast ? 'past' : ''}" data-date="${date}" aria-pressed="${selected}" aria-label="${date} ${risk.label}风险 ${risk.suit}">
+      <span class="day-top">
+        <span class="day-date">${monthDay(date)}</span>
+        ${date === now.date ? '<span class="today">今天</span>' : ''}
+      </span>
+      <span class="day-wd">${weekday(date)}${isPast ? ' · 已过' : ''}</span>
+      <span class="day-risk"><span class="risk-dot"></span>${risk.label}风险</span>
+      <span class="day-suit">${risk.suit}</span>
+      ${catMarkup}
+      <span class="day-bar"><span style="width:${score}%"></span></span>
+    </button>`;
+  }).join('');
+
+  el.querySelectorAll('[data-date]').forEach((button) => {
+    button.addEventListener('click', () => {
+      STATE.selectedDate = button.dataset.date;
+      renderStrip();
+      renderDay();
+    });
+  });
+}
+
+function renderDay() {
+  const analysis = STATE.analysis[STATE.model];
+  const dayview = $('#dayview');
+  const side = $('#side');
+  if (!analysis || !dayview) return;
+
+  const day = analysis.days.get(STATE.selectedDate);
+  if (!day) {
+    dayview.innerHTML = '<p class="empty">所选日期暂无预报数据。</p>';
+    if (side) side.innerHTML = '';
+    return;
+  }
+
+  const now = shanghaiNow();
+  const isToday = day.date === now.date;
+  const isPast = day.date < now.date;
+
+  dayview.innerHTML = `
+    <div class="panel-head">
+      <div>
+        <div class="eyebrow">WX · ${weekday(day.date)} · ${day.date}${isToday ? ' · 今天' : isPast ? ' · 历史' : ''} · ${esc(PROFILES[STATE.profile].label)}标准</div>
+        <h2>${monthDay(day.date)} 逐时航空气象</h2>
+      </div>
+      <div class="score-wrap">
+        <span class="score">${day.score}</span>
+        <span class="score-label">适配分</span>
+        <span class="badge rk-${day.risk.key}">${day.risk.label}风险 · ${day.risk.suit}</span>
+      </div>
+    </div>
+    ${isPast ? '<p class="day-note">该日期已过，以下为历史预报/分析，仅供核对；不代表当日实况。</p>' : ''}
+    <div class="stats">
+      ${statCard('估算云底', day.baseMin != null ? `${Math.round(day.baseMin)}–${Math.round(day.baseMax)}` : '—', 'm', cellClass('ceiling', day.baseMin, STATE.profile))}
+      ${statCard('能见度', day.visMin != null ? `${day.visMin.toFixed(1)}–${day.visMax.toFixed(1)}` : '—', 'km', cellClass('vis', day.visMin, STATE.profile))}
+      ${statCard('最大阵风', day.gustMax != null ? `${Math.round(day.gustMax)}` : '—', 'km/h', cellClass('gust', day.gustMax, STATE.profile))}
+      ${statCard('侧风峰值', day.xwMax != null ? `${Math.round(day.xwMax)}` : '—', 'kt', cellClass('xw', day.xwMax, STATE.profile))}
+      ${statCard('时段降水', day.precipSum.toFixed(1), 'mm', day.keyFactors.precip > 0 ? 'rv-high' : 'rv-low')}
+      ${statCard('雷暴小时', `${day.tsHours}`, 'h', day.tsHours > 0 ? 'rv-high' : 'rv-low')}
+    </div>
+    <p class="trend-note">曲线覆盖全天 00–23 时，阴影为航展评估时段 ${AIRSHOW_TIME_LABEL}；其余时段仅作趋势参考，不参与表演结论。</p>
+    <div class="chart-grid">
+      <div class="chart" id="chart-a"></div>
+      <div class="chart" id="chart-b"></div>
+    </div>
+    <div class="table-head">
+      <h3>逐小时明细</h3>
+      <div class="switch small" role="group" aria-label="时段范围">
+        <button type="button" class="chip ${STATE.hourMode === 'all' ? 'active' : ''}" data-hour="all" aria-pressed="${STATE.hourMode === 'all'}">全天趋势 00–23</button>
+        <button type="button" class="chip ${STATE.hourMode === 'display' ? 'active' : ''}" data-hour="display" aria-pressed="${STATE.hourMode === 'display'}">航展时段 ${AIRSHOW_TIME_LABEL}</button>
+      </div>
+    </div>
+    <div class="table-scroll" id="hourTable"></div>
+    <p class="hint">当前口径：${esc(PROFILES[STATE.profile].note)}；切换上方表演类型可查看不同科目。表格可左右滑动，风险以文字标签为准。</p>
+  `;
+
+  dayview.querySelectorAll('[data-hour]').forEach((button) => {
+    button.addEventListener('click', () => {
+      STATE.hourMode = button.dataset.hour;
+      renderDay();
+    });
+  });
+
+  renderCharts(day);
+  renderTable(day);
+  renderSide(day);
+}
+
+function statCard(label, value, unit, cls) {
+  return `<div class="stat ${cls || ''}">
+    <span class="stat-label">${esc(label)}</span>
+    <span class="stat-value">${esc(value)}<small>${esc(unit)}</small></span>
+  </div>`;
+}
+
+function renderCharts(day) {
+  const hours = day.hours;
+  const labels = hours.map((hour) => pad2(hour.hour));
+  const baseValues = hours.map((hour) => hour.ceiling);
+  const visValues = hours.map((hour) => hour.visKm);
+  const gustValues = hours.map((hour) => hour.gust ?? hour.wind);
+  const xwValues = hours.map((hour) => hour.cw.xwGust);
+
+  const basePeak = Math.max(0, ...baseValues.filter((value) => value != null));
+  const baseMax = Math.max(600, Math.ceil(basePeak / 300) * 300);
+
+  createChart($('#chart-a'), {
+    title: '云底与能见度 · 全天趋势',
+    labels,
+    highlight: { start: AIRSHOW_HOUR_START, end: AIRSHOW_HOUR_END },
+    series: [
+      { label: '估算云底', unit: 'm', color: '#63b3ff', values: baseValues, axis: 'left' },
+      { label: '能见度', unit: 'km', color: '#5fe3c0', values: visValues, axis: 'right' },
+    ],
+    leftMax: baseMax,
+    rightMax: 20,
+    leftUnit: '云底 m',
+    rightUnit: '能见度 km',
+  });
+
+  createChart($('#chart-b'), {
+    title: '阵风与侧风 · 全天趋势',
+    labels,
+    highlight: { start: AIRSHOW_HOUR_START, end: AIRSHOW_HOUR_END },
+    series: [
+      { label: '阵风', unit: 'km/h', color: '#e3b04b', values: gustValues, axis: 'left' },
+      { label: '侧风', unit: 'kt', color: '#e8834a', values: xwValues, axis: 'right' },
+    ],
+    leftMax: 60,
+    rightMax: 35,
+    leftUnit: '阵风 km/h',
+    rightUnit: '侧风 kt',
+  });
+}
+
+function renderTable(day) {
+  const container = $('#hourTable');
+  if (!container) return;
+  const now = shanghaiNow();
+  let rows = day.hours;
+  if (STATE.hourMode !== 'all') {
+    rows = rows.filter((hour) => hour.hour >= AIRSHOW_HOUR_START && hour.hour <= AIRSHOW_HOUR_END);
+  }
+
+  if (!rows.length) {
+    container.innerHTML = '<p class="empty">暂无逐小时数据。</p>';
+    return;
+  }
+
+  let markup = '<table><caption class="sr-only">逐小时航空气象与表演适配度</caption><thead><tr>';
+  markup += '<th>时间</th><th>天气</th><th>云底<small>m</small></th><th>能见度<small>km</small></th><th>风<small>km/h</small></th><th>阵风<small>km/h</small></th><th>侧风<small>kt</small></th><th>降水<small>mm</small></th><th>飞行类别</th><th>适配</th>';
+  markup += '</tr></thead><tbody>';
+
+  for (const hour of rows) {
+    const isNow = hour.date === now.date && hour.hour === now.hour;
+    const inAirshow = hour.hour >= AIRSHOW_HOUR_START && hour.hour <= AIRSHOW_HOUR_END;
+    const windText = hour.windDir == null
+      ? '—'
+      : `${Math.round(hour.windDir)}° ${hour.wind == null ? '' : Math.round(hour.wind)}`;
+    const gustValue = hour.gust ?? hour.wind;
+    markup += `<tr class="${isNow ? 'is-now' : ''} ${inAirshow ? 'in-airshow' : 'trend'}">
+      <td class="t">${pad2(hour.hour)}:00${inAirshow ? '' : '<span class="trend-tag">趋势</span>'}${isNow ? '<span class="now">现在</span>' : ''}</td>
+      <td>${esc(wxText(hour.code))}</td>
+      <td class="num ${cellClass('ceiling', hour.ceiling)}">${hour.ceiling == null ? '—' : Math.round(hour.ceiling)}</td>
+      <td class="num ${cellClass('vis', hour.visKm)}">${hour.visKm == null ? '—' : hour.visKm.toFixed(1)}</td>
+      <td class="num">${esc(windText)}</td>
+      <td class="num ${cellClass('gust', gustValue)}">${gustValue == null ? '—' : Math.round(gustValue)}</td>
+      <td class="num ${cellClass('xw', hour.cw.xwGust)}">${hour.cw.xwGust == null ? '—' : Math.round(hour.cw.xwGust)}</td>
+      <td class="num ${cellClass('precip', hour.precip)}">${hour.precip == null ? '—' : hour.precip.toFixed(1)}</td>
+      <td><span class="badge fc-${hour.flight.toLowerCase()}">${hour.flight}</span></td>
+      <td><span class="badge rk-${hour.risk.key}">${hour.risk.suit}</span></td>
+    </tr>`;
+  }
+
+  markup += '</tbody></table>';
+  container.innerHTML = markup;
+}
+
+function renderSide(day) {
+  const side = $('#side');
+  if (!side) return;
+
+  const profile = PROFILES[STATE.profile];
+  const thresholds = profile.thresholds;
+  const precipLimit = STATE.profile === 'aerobatic' ? 1 : 2;
+  const factors = [
+    [`低云（<${thresholds.ceiling} m）`, day.keyFactors.ceiling],
+    [`低能见度（<${thresholds.vis} km）`, day.keyFactors.vis],
+    [`强阵风（>${thresholds.gust} km/h）`, day.keyFactors.gust],
+    [`强侧风（>${thresholds.xw} kt）`, day.keyFactors.crosswind],
+    [`降水（≥${precipLimit} mm/h）`, day.keyFactors.precip],
+    ['雷暴', day.keyFactors.ts],
+  ];
+  const breakdown = profileBreakdown(day);
+
+  side.innerHTML = `
+    <div class="panel-head">
+      <h3>智能研判</h3>
+      <span class="badge rk-${day.risk.key}">${day.risk.label}风险</span>
+    </div>
+    <p class="narr">${esc(dayNarrative(day))}</p>
+    <div class="advice">
+      <span class="advice-label">时段建议</span>
+      <p>${esc(adviceFor(day))}${day.bestWindow ? ` 相对最佳窗口约 ${pad2(day.bestWindow.start)}–${pad2(day.bestWindow.end + 1)} 时（适配分 ${day.bestWindow.score}）。` : ''}</p>
+    </div>
+    <div class="factors">
+      <h4>科目敏感度（当日）</h4>
+      <ul class="factor-list">
+        ${breakdown.map((item) => `<li><span>${esc(item.label)} · ${item.score} 分</span><span class="badge rk-${item.risk.key}">${item.risk.suit}</span></li>`).join('')}
+      </ul>
+    </div>
+    <div class="factors">
+      <h4>主要风险因子（${STATE.profile === 'mixed' ? '非特技口径' : esc(profile.label)}）</h4>
+      <ul class="factor-list">
+        ${factors.map(([label, value]) => `<li><span>${esc(label)}</span><span class="fv ${value ? 'on' : ''}">${value ? `${value} 小时` : '—'}</span></li>`).join('')}
+      </ul>
+    </div>
+    <div class="legend-block">
+      <h4>判定阈值 · ${STATE.profile === 'mixed' ? '分级' : esc(profile.label)}</h4>
+      <ul class="thresholds">
+        ${STATE.profile === 'mixed' ? `
+          <li><span>特技</span><b>&lt;450m · &lt;5km · &gt;40km/h · &gt;18kt</b></li>
+          <li><span>通场/编队</span><b>&lt;300m · &lt;3km · &gt;50km/h · &gt;22kt</b></li>
+          <li><span>非特技</span><b>&lt;200m · &lt;2km · &gt;55km/h · &gt;25kt</b></li>
+          <li><span>雷暴</span><b>所有科目停飞</b></li>
+        ` : `
+          <li><span>云底</span><b>&lt;${thresholds.ceiling} m 受限</b></li>
+          <li><span>能见度</span><b>&lt;${thresholds.vis} km 受限</b></li>
+          <li><span>阵风</span><b>&gt;${thresholds.gust} km/h 受限</b></li>
+          <li><span>侧风</span><b>&gt;${thresholds.xw} kt 受限</b></li>
+          <li><span>雷暴</span><b>直接停飞项</b></li>
+        `}
+      </ul>
+      ${STATE.profile === 'mixed' ? '<p class="hint">综合风险取最宽松可实施科目；特技限制见上方科目敏感度。</p>' : ''}
+    </div>
+  `;
+}
+
+function divergenceFor(date, models) {
+  const gusts = [];
+  const viss = [];
+  const clouds = [];
+  const bases = [];
+  for (const model of models) {
+    const day = STATE.analysis[model.key]?.days.get(date);
+    if (!day) continue;
+    if (day.gustMax != null) gusts.push(day.gustMax);
+    if (day.visMin != null) viss.push(day.visMin);
+    if (day.cloudMean != null) clouds.push(day.cloudMean);
+    if (day.baseMin != null) bases.push(day.baseMin);
+  }
+  if (gusts.length < 2) return { key: 'na', label: '数据不足' };
+
+  const gustRange = Math.max(...gusts) - Math.min(...gusts);
+  const visRange = viss.length >= 2 ? Math.max(...viss) - Math.min(...viss) : 0;
+  const cloudRange = clouds.length >= 2 ? Math.max(...clouds) - Math.min(...clouds) : 0;
+  const baseRange = bases.length >= 2 ? Math.max(...bases) - Math.min(...bases) : 0;
+  if (gustRange <= 6 && visRange <= 1.5 && cloudRange <= 15 && baseRange <= 100) return { key: 'low', label: '一致' };
+  if (gustRange <= 14 && visRange <= 3 && cloudRange <= 35 && baseRange <= 300) return { key: 'mid', label: '基本一致' };
+  return { key: 'high', label: '分歧较大' };
+}
+
+function renderMultisource() {
+  const el = $('#multisource');
+  const data = STATE.data;
+  if (!el || !data) return;
+
+  const dates = dateRange(data.window.start, data.window.end)
+    .filter((date) => date >= AIRSHOW_START && date <= AIRSHOW_END);
+  if (!dates.length) {
+    el.innerHTML = '';
+    return;
+  }
+
+  const models = MODELS.filter((model) => model.key !== 'best' && STATE.analysis[model.key]);
+  const coverageByKey = new Map((data.models || []).map((item) => [item.key, item.coverage]));
+
+  const head = models.map((model) => {
+    const coverage = coverageByKey.get(model.key);
+    return `<th scope="col"><span>${esc(model.label)}</span><small>${coverage ? `至 ${esc(monthDay(coverage.last))}` : '无数据'}</small></th>`;
+  }).join('');
+
+  const rows = dates.map((date) => {
+    const cells = models.map((model) => {
+      const day = STATE.analysis[model.key].days.get(date);
+      const coverage = coverageByKey.get(model.key);
+      if (!day || (coverage && date > coverage.last)) {
+        const title = coverage ? `该模式仅覆盖至 ${coverage.last}` : '无数据';
+        return `<td class="ms-cell ms-na" title="${esc(title)}">—</td>`;
+      }
+      const gust = day.gustMax != null ? Math.round(day.gustMax) : null;
+      const vis = day.visMin != null ? day.visMin.toFixed(1) : null;
+      const cloud = day.cloudMean != null ? Math.round(day.cloudMean) : null;
+      const base = day.baseMin != null ? Math.round(day.baseMin) : null;
+      const bad = (gust != null && gust > 40) || (vis != null && Number(vis) < 5);
+      return `<td class="ms-cell ${bad ? 'ms-bad' : ''}"><b>${gust ?? '—'}</b><span>${vis ?? '—'}</span><em>云 ${cloud ?? '—'}%</em><em>云底 ${base ?? '—'}m</em></td>`;
+    }).join('');
+
+    const spread = divergenceFor(date, models);
+    return `<tr>
+      <th scope="row">${monthDay(date)}<small>${weekday(date)}</small></th>
+      ${cells}
+      <td class="ms-spread ms-${spread.key}">${spread.label}</td>
+    </tr>`;
+  }).join('');
+
+  const seven = data.sevenTimer?.days || {};
+  const sevenRows = dates.map((date) => {
+    const day = seven[date];
+    if (!day) return '';
+    return `<li><b>${monthDay(date)}</b> 云量 ${day.cloudMean ?? '—'}% · 风 ${day.windMax ?? '—'}km/h · 降水 ${day.precipSum ?? '—'}mm</li>`;
+  }).filter(Boolean);
+
+  el.innerHTML = `
+    <div class="panel-head">
+      <div>
+        <div class="eyebrow">MODEL · 多模式交叉 · 核心期</div>
+        <h2>多源一致性核对</h2>
+      </div>
+      <span class="badge rk-na">单元格：最大阵风 km/h / 最低能见度 km / 平均云量 % / 最低云底 m</span>
+    </div>
+    <p class="ms-note">取各日 ${AIRSHOW_HOUR_START}–${AIRSHOW_HOUR_END} 时（航展时段 ${AIRSHOW_TIME_LABEL}）；综合为 Open-Meteo best_match。右列「分歧」按各模式阵风、能见度、云量与云底极差评定，分歧越大越应降低置信度。</p>
+    <div class="ms-scroll">
+      <table class="ms-table">
+        <thead><tr><th scope="col">日期</th>${head}<th scope="col">分歧</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    ${sevenRows.length ? `<div class="ms-seven"><h4>7Timer 参考（3 小时值；权重较低）</h4><ul>${sevenRows.join('')}</ul></div>` : ''}
+  `;
+}
+
+function renderAviation() {
+  const el = $('#aviation');
+  const data = STATE.data;
+  if (!el || !data) return;
+
+  const aviation = data.aviation || {};
+  const metars = aviation.metar || [];
+  const tafs = aviation.taf || [];
+  const order = ['VMMC', 'VHHH', 'ZGSZ'];
+  const names = { VMMC: '澳门国际机场', VHHH: '香港国际机场', ZGSZ: '深圳宝安机场' };
+  const metarById = new Map(metars.map((item) => [item.icaoId, item]));
+  const tafById = new Map(tafs.map((item) => [item.icaoId, item]));
+
+  const cards = order.map((id) => {
+    const metar = metarById.get(id);
+    const taf = tafById.get(id);
+    if (!metar && !taf) return '';
+
+    const name = names[id] || metar?.name || id;
+    const category = String(metar?.fltCat || '—').toUpperCase();
+    const categoryKey = ['VFR', 'MVFR', 'IFR', 'LIFR'].includes(category) ? category.toLowerCase() : 'na';
+    const clouds = (metar?.clouds || [])
+      .map((cloud) => `${cloud.cover} ${cloud.base != null ? Math.round(cloud.base) : '—'}ft`)
+      .join(' / ') || '—';
+    const wind = metar?.wdir != null
+      ? `${String(Math.round(metar.wdir)).padStart(3, '0')}° ${metar.wspd ?? '—'} kt`
+      : '—';
+
+    return `<article class="metar-card" data-icao="${esc(id)}">
+      <div class="metar-head">
+        <div>
+          <h3>${esc(name)}</h3>
+          <span class="icao">${esc(id)} · 实况 ${metar ? metarTime(metar.reportTime) : '—'}</span>
+        </div>
+        <span class="badge fc-${categoryKey}">${esc(category)}</span>
+      </div>
+      <div class="metar-grid">
+        <div><span>风</span><strong>${esc(wind)}</strong></div>
+        <div><span>能见度</span><strong>${esc(metar?.visib ?? '—')}</strong></div>
+        <div><span>云</span><strong>${esc(clouds)}</strong></div>
+        <div><span>温度 / 露点</span><strong>${esc(metar?.temp ?? '—')} / ${esc(metar?.dewp ?? '—')} °C</strong></div>
+      </div>
+      ${taf ? `<details class="taf"><summary>TAF 预报</summary><pre>${esc(taf.rawTAF || '')}</pre></details>` : ''}
+      ${metar ? `<details class="raw"><summary>原始 METAR</summary><pre>${esc(metar.rawOb || '')}</pre></details>` : ''}
+    </article>`;
+  }).join('');
+
+  el.innerHTML = `
+    <div class="panel-head">
+      <div>
+        <div class="eyebrow">METAR · 周边航空系统 · 实况与预报</div>
+        <h2>区域机场 METAR / TAF</h2>
+      </div>
+      <span class="badge rk-na">ZGSD 本场不公开 METAR/TAF</span>
+    </div>
+    <p class="aviation-note">珠海金湾（ZGSD）不发布公开 METAR/TAF；下表用澳门 VMMC、香港 VHHH、深圳 ZGSZ 的航空实况与预报作区域参考，本场分析以上方数值预报为准。</p>
+    <div class="metar-grid-list">${cards || '<p class="empty">暂无周边机场实况。</p>'}</div>
+  `;
+}
+
+function aiLevelKey(level) {
+  const text = String(level || '');
+  if (text.includes('不宜')) return 'severe';
+  if (text.includes('明显受限')) return 'high';
+  if (text.includes('受限')) return 'mid';
+  if (text.includes('基本适宜')) return 'fair';
+  if (text.includes('适宜')) return 'low';
+  return 'na';
+}
+
+function aiWindowKey(window) {
+  const text = String(window?.reason || '');
+  if (/雷暴|下击暴流|风切变|冰雹|强对流/.test(text)) return 'high';
+  if (/大雨|强降水|阵风|侧风|低云|能见度/.test(text)) return 'mid';
+  return 'low';
+}
+
+function aiHeader(ai, note) {
+  const stamp = ai?.at ? formatDateTime(ai.at) : '—';
+  return `<div class="ai-head">
+    <div class="ai-title">
+      <span class="ai-mark">AI</span>
+      <div>
+        <div class="eyebrow">AI OPS · 模型综合解读 · 规则核算之上</div>
+        <h2>AI 综合研判</h2>
+      </div>
+    </div>
+    <div class="ai-meta">
+      <span class="ai-model">${esc(ai?.model || 'AI')}</span>
+      <span>${esc(stamp)}${ai?.cached ? ' · 缓存' : ''}</span>
+      ${note ? `<span class="ai-stale">${esc(note)}</span>` : ''}
+    </div>
+  </div>`;
+}
+
+function renderAIPanel() {
+  const el = $('#aiPanel');
+  if (!el) return;
+  const ai = STATE.ai;
+
+  if (!ai) {
+    if (STATE.aiLoading) {
+      el.innerHTML = `${aiHeader(null)}<div class="loading"><div class="skel skel-lg"></div><div class="skel"></div><div class="skel skel-sm"></div></div>`;
+      return;
+    }
+    if (STATE.aiError) {
+      el.innerHTML = `${aiHeader(null, '不可用')}
+        <div class="ai-error">
+          <p>AI 研判暂不可用：${esc(STATE.aiError.message || STATE.aiError)}</p>
+          <p>下方规则研判仍正常显示；稍后刷新或检查 AI 配置即可恢复。</p>
+        </div>`;
+      return;
+    }
+    return;
+  }
+
+  if (ai.enabled === false) {
+    el.innerHTML = `${aiHeader(ai, '未启用')}
+      <div class="ai-disabled">
+        <p>未检测到 AI 凭据，当前仅展示规则研判。</p>
+        <p>在服务端配置 <code>AI_BASE_URL</code>、<code>AI_API_KEY</code> 与 <code>AI_MODEL</code> 后重启服务即可启用 AI 解读。</p>
+      </div>`;
+    return;
+  }
+
+  if (ai.pending) {
+    el.innerHTML = `${aiHeader(ai, ai.generating ? '生成中' : '等待定时更新')}
+      <div class="ai-disabled">
+        <p>${ai.generating ? 'AI 研判正在按定时任务生成，完成后会自动显示。' : 'AI 研判将在下一次定时更新时生成，也可点击右上角「立即刷新」手动更新。'}</p>
+        <p>刷新页面不会触发重新分析；规则研判不受影响。</p>
+      </div>`;
+    return;
+  }
+
+  if (!ai.summary && !Array.isArray(ai.days)) {
+    el.innerHTML = `${aiHeader(ai, '不可用')}
+      <div class="ai-error">
+        <p>AI 研判暂不可用：${esc(ai.error || 'AI 返回内容为空')}</p>
+        <p>下方规则研判仍正常显示；稍后刷新即可重试。</p>
+      </div>`;
+    return;
+  }
+
+  const days = Array.isArray(ai.days) ? ai.days : [];
+  const windows = Array.isArray(ai.riskWindows) ? ai.riskWindows : [];
+  const advice = Array.isArray(ai.advice) ? ai.advice : [];
+  const note = ai.stale || ai.error || STATE.aiError
+    ? '更新失败，展示上次结果'
+    : (ai.refreshing ? '新一轮研判生成中 · 展示上次结果' : '');
+
+  const today = shanghaiNow().date;
+  const dayMarkup = days.map((day) => {
+    const isPast = day.date < today;
+    return `
+    <li class="ai-day">
+      <div class="ai-day-top">
+        <span class="ai-date">${esc(monthDay(day.date))} ${esc(weekday(day.date))}${isPast ? ' · 已过' : ''}</span>
+        <span class="badge rk-${aiLevelKey(day.level)}">${esc(day.level || '—')}</span>
+      </div>
+      <p>${esc(day.text)}</p>
+    </li>`;
+  }).join('');
+
+  const windowMarkup = windows.map((window) => `
+    <div class="ai-window wl-${aiWindowKey(window)}">
+      <b>${esc(monthDay(window.date))} ${pad2(window.start)}–${pad2(window.end)} 时</b>
+      <span>${esc(window.reason || '重点时段')}</span>
+    </div>`).join('');
+
+  const adviceMarkup = advice.map((item) => `<li>${esc(item)}</li>`).join('');
+
+  el.innerHTML = `
+    ${aiHeader(ai, note)}
+    <p class="ai-summary">${esc(ai.summary || '暂无总体结论。')}</p>
+    <div class="ai-chips">
+      <span class="badge rk-na">置信度 ${esc(ai.confidence || '未标注')}</span>
+      ${windows.length ? `<span class="badge rk-mid">${windows.length} 个风险时段</span>` : '<span class="badge rk-low">无突出风险时段</span>'}
+    </div>
+    <div class="ai-grid">
+      <div class="ai-block">
+        <h4>逐日要点</h4>
+        ${dayMarkup ? `<ul class="ai-days">${dayMarkup}</ul>` : '<p class="ai-none">暂无逐日要点。</p>'}
+      </div>
+      <div class="ai-block">
+        <h4>风险时段</h4>
+        ${windowMarkup ? `<div class="ai-windows">${windowMarkup}</div>` : '<p class="ai-none">暂无突出风险时段。</p>'}
+        <h4 class="ai-advice-title">运行建议</h4>
+        ${adviceMarkup ? `<ol class="ai-advice">${adviceMarkup}</ol>` : '<p class="ai-none">暂无建议。</p>'}
+      </div>
+    </div>
+    ${ai.uncertainty ? `<p class="ai-uncertainty">不确定性：${esc(ai.uncertainty)}</p>` : ''}
+    <p class="ai-disclaimer">AI 生成内容仅供参考；放行与表演安排以实况观测、现场气象保障和官方决定为准。</p>
+  `;
+}
+
+function renderFooter() {
+  const el = $('#footer');
+  const data = STATE.data;
+  if (!el || !data) return;
+
+  const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+  el.innerHTML = `
+    <div class="src">
+      <strong>数据来源</strong>
+      <p>金湾本场：Open-Meteo 多模式数值预报（综合 / ECMWF / GFS / MET Norway / UKMO / CMA），覆盖 ${esc(data.window.start)} 至 ${esc(data.window.end)}。</p>
+      <p>区域航空实况与预报：AviationWeather.gov（METAR / TAF，澳门 VMMC、香港 VHHH、深圳 ZGSZ）；7Timer! 作为第三方参考。</p>
+      <p>各模式覆盖面不同（CMA、UKMO 时效较短），超出覆盖日期不参与结论；多源一致性见上方核对表。</p>
+      <p>珠海关场 ZGSD 不公开 METAR/TAF；本场云底由温度露点差估算，仅供观展与保障参考，不作为飞行依据。</p>
+      ${warnings.length ? `<p class="warn">数据提示：${warnings.map((item) => esc(item)).join('；')}</p>` : ''}
+    </div>
+    <div class="src">
+      <strong>更新机制</strong>
+      <p>服务端按整点 / 半点每 30 分钟定时更新天气与 AI；刷新页面只读取当前快照，不会触发重新分析；手动刷新按钮会立即更新。最后成功更新：${STATE.lastUpdate ? esc(formatDateTime(STATE.lastUpdate)) : '—'}。</p>
+      <p>逐时适配分由内置规则引擎计算，并按特技、通场/编队、非特技三档阈值分别评估；综合标准兼顾三类科目。「AI 综合研判」由外部大模型基于同一批数据生成，用于解读与建议。两者均不替代实况观测、现场气象保障与官方安排。</p>
+    </div>
+    <div class="stamp">
+      <b>REFERENCE ONLY</b>
+      <span>非飞行运行依据 · NOT FOR FLIGHT OPS</span>
+    </div>
+  `;
+}
+
+/* ---------- states ---------- */
+
+function renderLoading() {
+  if (STATE.data) return;
+  const verdict = $('#verdictMain');
+  if (verdict) {
+    verdict.innerHTML = `<div class="loading">
+      <div class="skel skel-lg"></div>
+      <div class="skel"></div>
+      <div class="skel skel-sm"></div>
+    </div>`;
+  }
+  const strip = $('#daystrip');
+  if (strip) strip.innerHTML = '<div class="loading-strip">正在获取金湾本场预报与周边机场实况…</div>';
+}
+
+function renderError(error) {
+  const verdict = $('#verdictMain');
+  if (!verdict) return;
+  const facts = $('#verdictFacts');
+  if (facts) facts.innerHTML = '';
+  const message = error?.message ? String(error.message) : '未知错误';
+  verdict.innerHTML = `<div class="error">
+    <h2>无法获取天气数据</h2>
+    <p>${esc(message)}</p>
+    <p>请确认本地服务已启动：在项目目录运行 <code>node server.mjs</code>，然后访问 <code>http://localhost:8787</code>。</p>
+    <button type="button" class="btn" id="retryBtn">重试</button>
+  </div>`;
+  const retry = $('#retryBtn');
+  if (retry) retry.addEventListener('click', () => load(true));
+}
+
+function renderFileProtocolNotice() {
+  const verdict = $('#verdictMain');
+  if (!verdict) return;
+  verdict.innerHTML = `<div class="error">
+    <h2>请通过本地服务打开</h2>
+    <p>该页面需要实时读取天气数据，直接双击文件无法获取。请在项目目录运行 <code>node server.mjs</code>，然后访问 <code>http://localhost:8787</code>。</p>
+  </div>`;
+}
+
+/* ---------- visits & guestbook ---------- */
+
+function fmtCount(value) {
+  return Number(value || 0).toLocaleString('zh-CN');
+}
+
+function fmtMessageTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+function renderStats() {
+  const s = STATE.stats;
+  const total = s ? fmtCount(s.total) : '--';
+  const today = s ? fmtCount(s.today) : '--';
+  const visits = $('#visits');
+  if (visits) visits.textContent = `访问 ${total}`;
+  const boardCount = $('#boardCount');
+  if (boardCount) boardCount.textContent = `今日 ${today} 次访问`;
+}
+
+function renderBoard() {
+  const list = $('#boardList');
+  if (!list) return;
+  renderPager();
+  if (STATE.boardError) {
+    list.innerHTML = `<li class="board-empty">留言加载失败：${esc(STATE.boardError.message || STATE.boardError)}</li>`;
+    return;
+  }
+  if (!STATE.messages.length) {
+    list.innerHTML = '<li class="board-empty">还没有留言，来说第一句。</li>';
+    return;
+  }
+  list.innerHTML = STATE.messages.map((item) => `
+    <li class="board-item">
+      <div class="board-meta">
+        <span class="board-who">
+          <span class="board-name">${esc(item.name || '匿名')}</span>
+          <span class="board-region">${esc(item.region || '未知地区')}</span>
+        </span>
+        <span class="board-time">${esc(fmtMessageTime(item.at))}</span>
+      </div>
+      <p class="board-text">${esc(item.text)}</p>
+    </li>
+  `).join('');
+}
+
+function renderPager() {
+  const pager = $('#boardPager');
+  const info = $('#boardPageInfo');
+  const prev = $('#boardPrev');
+  const next = $('#boardNext');
+  if (!pager) return;
+  pager.hidden = STATE.boardPages <= 1;
+  if (info) info.textContent = `第 ${STATE.boardPage} / ${STATE.boardPages} 页 · 共 ${STATE.boardTotal} 条 · 每页 10 条`;
+  if (prev) prev.disabled = STATE.boardPage <= 1;
+  if (next) next.disabled = STATE.boardPage >= STATE.boardPages;
+}
+
+async function loadStats(record = false) {
+  try {
+    const response = await fetch(record ? '/api/visit' : '/api/stats', {
+      method: record ? 'POST' : 'GET',
+      cache: 'no-store',
+      headers: record ? { 'content-type': 'application/json' } : undefined,
+      body: record ? '{}' : undefined,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    STATE.stats = await response.json();
+  } catch {
+    if (record) {
+      try {
+        const response = await fetch('/api/stats', { cache: 'no-store' });
+        if (response.ok) STATE.stats = await response.json();
+      } catch {
+      }
+    }
+  }
+  renderStats();
+}
+
+async function loadMessages(page = STATE.boardPage) {
+  try {
+    const response = await fetch(`/api/messages?page=${Number(page) || 1}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    STATE.messages = Array.isArray(data.messages) ? data.messages : [];
+    STATE.boardPage = Number(data.page) || 1;
+    STATE.boardPages = Math.max(1, Number(data.pages) || 1);
+    STATE.boardTotal = Number(data.total) || 0;
+    STATE.boardError = null;
+  } catch (error) {
+    STATE.boardError = error;
+  }
+  renderBoard();
+  const list = $('#boardList');
+  if (list) list.scrollTop = 0;
+}
+
+function bootBoard() {
+  const form = $('#boardForm');
+  if (!form) return;
+  const hint = $('#boardHint');
+  const submit = $('#boardSubmit');
+  const text = $('#boardText');
+  const name = $('#boardName');
+
+  $('#boardPrev')?.addEventListener('click', () => {
+    if (STATE.boardPage > 1) loadMessages(STATE.boardPage - 1);
+  });
+  $('#boardNext')?.addEventListener('click', () => {
+    if (STATE.boardPage < STATE.boardPages) loadMessages(STATE.boardPage + 1);
+  });
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const body = text?.value.trim() || '';
+    if (!body) {
+      if (hint) hint.textContent = '请先写点内容。';
+      text?.focus();
+      return;
+    }
+    if (submit) {
+      submit.disabled = true;
+      submit.textContent = '发布中…';
+    }
+    if (hint) hint.textContent = '正在发布…';
+    try {
+      const response = await fetch('/api/messages', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: name?.value || '', text: body }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`);
+      STATE.messages = Array.isArray(data.messages) ? data.messages : STATE.messages;
+      STATE.boardPage = Number(data.page) || 1;
+      STATE.boardPages = Math.max(1, Number(data.pages) || 1);
+      STATE.boardTotal = Number(data.total) || 0;
+      STATE.boardError = null;
+      renderBoard();
+      const list = $('#boardList');
+      if (list) list.scrollTop = 0;
+      if (text) text.value = '';
+      if (hint) hint.textContent = '已发布，感谢留言。';
+      toast('留言已发布');
+    } catch (error) {
+      if (hint) hint.textContent = error.message || '发布失败，请稍后再试。';
+    } finally {
+      if (submit) {
+        submit.disabled = false;
+        submit.textContent = '发布';
+      }
+    }
+  });
+}
+
+
+
+/* ---------- load / refresh ---------- */
+
+function pickDefaultDate(data, dates) {
+  const today = shanghaiNow().date;
+  if (dates.includes(today)) return today;
+  if (dates.length && today > dates[dates.length - 1]) return dates[dates.length - 1];
+  if (dates.includes(AIRSHOW_START)) return AIRSHOW_START;
+  return dates[0];
+}
+
+function buildAnalyses() {
+  STATE.analysis = {};
+  for (const model of MODELS) {
+    const forecast = STATE.data?.forecast?.[model.key];
+    if (forecast) STATE.analysis[model.key] = analyzeModel(forecast, STATE.profile);
+  }
+  if (!STATE.analysis[STATE.model]) STATE.model = 'best';
+}
+
+const SLOT_OFFSET_MS = 15 * 1000;
+let aiRetryTimer = null;
+let aiPendingRetries = 0;
+
+function nextSlotAt() {
+  return Math.ceil(Date.now() / REFRESH_MS) * REFRESH_MS + SLOT_OFFSET_MS;
+}
+
+function scheduleAiRetry(delay = 20000) {
+  clearTimeout(aiRetryTimer);
+  aiRetryTimer = setTimeout(() => {
+    if (!STATE.aiLoading) loadAI(false);
+  }, delay);
+}
+
+async function load(force = false) {
+  if (STATE.loading) return;
+  if (location.protocol === 'file:') {
+    renderFileProtocolNotice();
+    return;
+  }
+
+  STATE.loading = true;
+  renderLoading();
+
+  try {
+    const response = await fetch(`/api/weather${force ? '?force=1' : ''}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (!data || !data.forecast || !data.forecast.best) throw new Error('数据格式异常');
+
+    STATE.data = data;
+    buildAnalyses();
+
+    const dates = dateRange(data.window.start, data.window.end);
+    STATE.selectedDate = pickDefaultDate(data, dates);
+
+    STATE.lastUpdate = data.generatedAt ? new Date(data.generatedAt) : new Date();
+    const slot = Math.floor(Date.now() / REFRESH_MS) * REFRESH_MS;
+    const generated = data.generatedAt ? new Date(data.generatedAt).getTime() : 0;
+    const waitingForSlot = generated < slot && Date.now() - slot < 3 * 60 * 1000;
+    STATE.nextRefresh = waitingForSlot
+      ? Math.min(nextSlotAt(), Date.now() + 30 * 1000)
+      : nextSlotAt();
+    STATE.error = null;
+    renderAll();
+    if (force) toast('已刷新');
+  } catch (error) {
+    STATE.error = error;
+    STATE.nextRefresh = Date.now() + 5 * 60 * 1000;
+    renderError(error);
+  } finally {
+    STATE.loading = false;
+  }
+}
+
+async function loadAI(force = false) {
+  if (STATE.aiLoading) return;
+  STATE.aiLoading = true;
+  if (!STATE.ai) renderAIPanel();
+  try {
+    const response = await fetch(`/api/ai${force ? '?force=1' : ''}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    STATE.ai = await response.json();
+    STATE.aiError = null;
+    if (STATE.ai?.refreshing) {
+      aiPendingRetries = 0;
+      scheduleAiRetry(20000);
+    } else if (STATE.ai?.pending && aiPendingRetries < 18) {
+      aiPendingRetries += 1;
+      scheduleAiRetry(10000);
+    } else {
+      aiPendingRetries = 0;
+      clearTimeout(aiRetryTimer);
+    }
+  } catch (error) {
+    STATE.aiError = error;
+  } finally {
+    STATE.aiLoading = false;
+    renderAIPanel();
+  }
+}
+
+function renderAll() {
+  if (!STATE.data || !STATE.analysis[STATE.model]) return;
+  renderHeader();
+  renderVerdict();
+  renderAIPanel();
+  renderStrip();
+  renderDay();
+  renderMultisource();
+  renderAviation();
+  renderFooter();
+  tick();
+}
+
+function tick() {
+  const clock = $('#clock');
+  if (clock) {
+    clock.textContent = new Date().toLocaleTimeString('zh-CN', {
+      timeZone: 'Asia/Shanghai', hour12: false,
+    });
+  }
+
+  const next = $('#nextUpdate');
+  if (next && STATE.nextRefresh) {
+    const left = Math.max(0, STATE.nextRefresh - Date.now());
+    const minutes = Math.floor(left / 60000);
+    const seconds = Math.floor((left % 60000) / 1000);
+    next.textContent = `下次更新 ${pad2(minutes)}:${pad2(seconds)}`;
+  }
+
+  if (STATE.nextRefresh && Date.now() >= STATE.nextRefresh && !STATE.loading) {
+    load(false).then(() => loadAI(false));
+  }
+}
+
+let toastTimer = null;
+function toast(message) {
+  const el = $('#toast');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+/* ---------- boot ---------- */
+
+function boot() {
+  const refreshButton = $('#refreshBtn');
+  if (refreshButton) {
+    refreshButton.addEventListener('click', () => {
+      load(true).then(() => loadAI(true));
+    });
+  }
+
+  if (location.protocol === 'file:') {
+    renderFileProtocolNotice();
+    return;
+  }
+
+  load();
+  loadAI();
+  loadStats(true);
+  loadMessages();
+  bootBoard();
+  setInterval(loadMessages, 5 * 60 * 1000);
+  setInterval(tick, 1000);
+}
+
+boot();
