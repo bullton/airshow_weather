@@ -6,6 +6,8 @@ const AIRSHOW_END = '2026-12-13';
 const AIRSHOW_HOUR_START = 10;
 const AIRSHOW_HOUR_END = 15;
 const AIRSHOW_TIME_LABEL = '10:30–15:30';
+const DETAIL_HOUR_START = 6;
+const DETAIL_HOUR_END = 18;
 
 const MODELS = [
   { key: 'best', label: '综合' },
@@ -255,7 +257,8 @@ const STATE = {
   model: 'best',
   profile: 'mixed',
   selectedDate: null,
-  hourMode: 'all',
+  scheduleDate: null,
+  hourMode: 'day',
   lastUpdate: null,
   nextRefresh: 0,
   loading: false,
@@ -1011,6 +1014,7 @@ function renderStrip() {
   el.querySelectorAll('[data-date]').forEach((button) => {
     button.addEventListener('click', () => {
       STATE.selectedDate = button.dataset.date;
+      STATE.scheduleDate = button.dataset.date;
       renderStrip();
       renderDay();
       renderSchedule();
@@ -1056,7 +1060,7 @@ function renderDay() {
       ${statCard('时段降水', day.precipSum.toFixed(1), 'mm', day.keyFactors.precip > 0 ? 'rv-high' : 'rv-low')}
       ${statCard('雷暴小时', `${day.tsHours}`, 'h', day.tsHours > 0 ? 'rv-high' : 'rv-low')}
     </div>
-    <p class="trend-note">曲线覆盖全天 00–23 时，阴影为航展评估时段 ${AIRSHOW_TIME_LABEL}；其余时段仅作趋势参考，不参与表演结论。</p>
+    <p class="trend-note">曲线覆盖全天 00–23 时，阴影为航展评估时段 ${AIRSHOW_TIME_LABEL}；明细表默认列 06–18 时，可切换航展时段。</p>
     <div class="chart-grid">
       <div class="chart" id="chart-a"></div>
       <div class="chart" id="chart-b"></div>
@@ -1064,7 +1068,7 @@ function renderDay() {
     <div class="table-head">
       <h3>逐小时明细</h3>
       <div class="switch small" role="group" aria-label="时段范围">
-        <button type="button" class="chip ${STATE.hourMode === 'all' ? 'active' : ''}" data-hour="all" aria-pressed="${STATE.hourMode === 'all'}">全天趋势 00–23</button>
+        <button type="button" class="chip ${STATE.hourMode === 'day' ? 'active' : ''}" data-hour="day" aria-pressed="${STATE.hourMode === 'day'}">白天 06–18</button>
         <button type="button" class="chip ${STATE.hourMode === 'display' ? 'active' : ''}" data-hour="display" aria-pressed="${STATE.hourMode === 'display'}">航展时段 ${AIRSHOW_TIME_LABEL}</button>
       </div>
     </div>
@@ -1136,8 +1140,10 @@ function renderTable(day) {
   if (!container) return;
   const now = shanghaiNow();
   let rows = day.hours;
-  if (STATE.hourMode !== 'all') {
+  if (STATE.hourMode === 'display') {
     rows = rows.filter((hour) => hour.hour >= AIRSHOW_HOUR_START && hour.hour <= AIRSHOW_HOUR_END);
+  } else {
+    rows = rows.filter((hour) => hour.hour >= DETAIL_HOUR_START && hour.hour <= DETAIL_HOUR_END);
   }
 
   if (!rows.length) {
@@ -1234,57 +1240,310 @@ function renderSide(day) {
   `;
 }
 
-/* ---------- schedule rendering ---------- */
+/* ---------- show schedule categories & risk model ---------- */
+
+const SHOW_LEVELS = [
+  { key: 'green',  cls: 'rk-low',    label: '适飞',     word: '绿',   action: '按计划' },
+  { key: 'yellow', cls: 'rk-fair',   label: '基本适飞', word: '黄绿', action: '注意窗口' },
+  { key: 'orange', cls: 'rk-mid',    label: '受限',     word: '橙',   action: '压缩/顺延' },
+  { key: 'red',    cls: 'rk-severe', label: '不宜',     word: '红',   action: '取消/改期' },
+];
+
+const SHOW_CATEGORIES = {
+  vertical: {
+    key: 'vertical', label: '垂直特技', short: '垂直', note: '筋斗、垂直滚转、尾滑、垂直开花',
+    thresholds: { ceiling: 900, vis: 8, gust: 35, xw: 15 },
+  },
+  horizontal: {
+    key: 'horizontal', label: '水平特技', short: '水平', note: '横滚、水平盘旋、低空通场',
+    thresholds: { ceiling: 300, vis: 5, gust: 45, xw: 20 },
+  },
+  helicopter: {
+    key: 'helicopter', label: '直升机', short: '直升机', note: '旋翼编队、低空机动',
+    thresholds: { ceiling: 300, vis: 4, gust: 50, xw: 25 },
+  },
+  heavy: {
+    key: 'heavy', label: '重型机', short: '重型', note: '运输机、大型水上飞机、涡桨',
+    thresholds: { ceiling: 300, vis: 4, gust: 55, xw: 25 },
+  },
+  light: {
+    key: 'light', label: '轻型机', short: '轻型', note: '教练机、轻型表演机',
+    thresholds: { ceiling: 450, vis: 6, gust: 40, xw: 18 },
+  },
+  formation: {
+    key: 'formation', label: '通场/编队', short: '编队', note: '混合编队、通场展示',
+    thresholds: { ceiling: 350, vis: 5, gust: 50, xw: 22 },
+  },
+  nonAero: {
+    key: 'nonAero', label: '非特技', short: '非特技', note: '地面展示、滑行、低空通场',
+    thresholds: { ceiling: 200, vis: 3, gust: 60, xw: 30 },
+  },
+};
+
+const SHOW_CATEGORY_ORDER = ['vertical', 'horizontal', 'helicopter', 'heavy', 'light', 'formation', 'nonAero'];
+
+const SHOW_ITEM_CATEGORIES = {
+  '中国空军“八一”飞行表演队': ['horizontal', 'vertical'],
+  '俄罗斯空军“勇士”表演队': ['horizontal', 'vertical'],
+  '阿联酋空军“骑士”表演队': ['horizontal', 'vertical'],
+  '中国空军军机表演': ['horizontal', 'vertical'],
+  '海军军机表演': ['horizontal', 'vertical'],
+  '海军直升机编队表演': ['helicopter'],
+  '陆军直升机编队表演': ['helicopter'],
+  '海军混合编队飞行表演': ['formation'],
+  '商飞C909': ['heavy'],
+  '航空工业AG600': ['heavy', 'formation'],
+  '航空工业新舟60搜救机': ['heavy'],
+};
+
+function addDays(dateStr, days) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function defaultScheduleDate() {
+  const today = shanghaiNow().date;
+  const tomorrow = addDays(today, 1);
+  if (tomorrow >= AIRSHOW_START && tomorrow <= AIRSHOW_END) return tomorrow;
+  if (today >= AIRSHOW_START && today <= AIRSHOW_END) return today;
+  return AIRSHOW_START;
+}
 
 function toMinutes(hhmm) {
   const [h, m] = hhmm.split(':').map(Number);
   return h * 60 + (m || 0);
 }
 
-function scheduleRisk(date, item) {
+function thresholdText(cat) {
+  const t = cat.thresholds;
+  return `云底≥${t.ceiling}m · 能见≥${t.vis}km · 阵风≤${t.gust} · 侧风≤${t.xw}kt`;
+}
+
+function showHourLevel(hour, cat) {
+  const th = cat.thresholds;
+  let level = 0;
+  const reasons = [];
+  const raise = (next, reason) => {
+    if (next > level) {
+      level = next;
+      reasons.length = 0;
+    }
+    if (next >= level && reason && !reasons.includes(reason)) reasons.push(reason);
+  };
+
+  if ([95, 96, 99].includes(hour.code)) return { level: 3, reasons: ['雷暴'] };
+
+  if (hour.ceiling != null) {
+    if (hour.ceiling < th.ceiling * 0.6) raise(3, `云底 ${Math.round(hour.ceiling)}m`);
+    else if (hour.ceiling < th.ceiling) raise(2, `云底 ${Math.round(hour.ceiling)}m`);
+    else if (hour.ceiling < th.ceiling * 1.15) raise(1, `云底 ${Math.round(hour.ceiling)}m`);
+  }
+
+  if (hour.visKm != null) {
+    if (hour.visKm < th.vis * 0.5) raise(3, `能见 ${hour.visKm.toFixed(1)}km`);
+    else if (hour.visKm < th.vis) raise(2, `能见 ${hour.visKm.toFixed(1)}km`);
+    else if (hour.visKm < th.vis * 1.15) raise(1, `能见 ${hour.visKm.toFixed(1)}km`);
+  } else {
+    raise(2, '能见度数据缺失');
+  }
+
+  const gust = hour.gust ?? hour.wind;
+  if (gust != null) {
+    if (gust > th.gust * 1.25) raise(3, `阵风 ${Math.round(gust)}`);
+    else if (gust > th.gust) raise(2, `阵风 ${Math.round(gust)}`);
+    else if (gust > th.gust * 0.9) raise(1, `阵风 ${Math.round(gust)}`);
+  } else {
+    raise(1, '阵风数据缺失');
+  }
+
+  const xw = hour.cw?.xwGust;
+  if (xw != null) {
+    if (xw > th.xw * 1.3) raise(3, `侧风 ${Math.round(xw)}kt`);
+    else if (xw > th.xw) raise(2, `侧风 ${Math.round(xw)}kt`);
+    else if (xw > th.xw * 0.9) raise(1, `侧风 ${Math.round(xw)}kt`);
+  } else {
+    raise(1, '侧风数据缺失');
+  }
+
+  if (hour.precip != null) {
+    if (hour.precip >= 2) raise(2, `降水 ${hour.precip.toFixed(1)}mm`);
+    else if (hour.precip >= 0.5) raise(1, `降水 ${hour.precip.toFixed(1)}mm`);
+  }
+
+  if ([65, 67, 82].includes(hour.code)) raise(2, '强降水');
+  else if ([51, 53, 55, 61, 63, 80, 81].includes(hour.code)) raise(1, '弱降水');
+
+  return { level, reasons };
+}
+
+function evalCategory(hours, cat) {
+  if (!hours.length) {
+    return {
+      cat, level: null, bestHour: null, bestLevel: null, bestReasons: [],
+      worstHour: null, worstLevel: null, worstReasons: [], flyable: 0, total: 0, note: '无数据',
+    };
+  }
+  const evals = hours.map((hour) => ({ hour, ...showHourLevel(hour, cat) }));
+  const best = evals.reduce((a, b) => (b.level < a.level ? b : a));
+  const worst = evals.reduce((a, b) => (b.level > a.level ? b : a));
+  const flyable = evals.filter((item) => item.level <= 1).length;
+  let level = best.level;
+  let note = '';
+  if (flyable === 0) {
+    if (best.level === 3) {
+      level = 3;
+      note = '无适飞窗口';
+    } else {
+      level = 2;
+      note = '仅受限窗口';
+    }
+  } else if (best.level === 0 && flyable < Math.ceil(evals.length / 2)) {
+    level = 1;
+    note = '窗口有限';
+  }
+  return {
+    cat, level,
+    bestHour: best.level <= 2 ? best.hour.hour : null,
+    bestLevel: best.level,
+    bestReasons: best.level <= 2 ? best.reasons : worst.reasons,
+    worstHour: worst.hour.hour, worstLevel: worst.level, worstReasons: worst.reasons,
+    flyable, total: evals.length, note,
+  };
+}
+
+function categoriesForItem(item) {
+  const [, , team, , profileKey] = item;
+  if (SHOW_ITEM_CATEGORIES[team]) return SHOW_ITEM_CATEGORIES[team];
+  if (team.includes('直升机')) return ['helicopter'];
+  if (team.includes('AG600') || team.includes('C909') || team.includes('新舟')) return ['heavy'];
+  if (team.includes('表演队')) return ['horizontal', 'vertical'];
+  if (profileKey === 'flyby') return ['formation'];
+  if (profileKey === 'nonAero') return ['nonAero'];
+  return ['horizontal'];
+}
+
+function evalItem(date, item) {
   const analysis = STATE.analysis[STATE.model];
   const day = analysis?.days.get(date);
-  if (!day) return null;
-  const [start, end, , , profileKey] = item;
+  const [start, end] = item;
   const s = toMinutes(start);
   const e = toMinutes(end);
-  const hrs = day.hours.filter((h) => h.hour * 60 < e && h.hour * 60 + 60 > s);
-  if (!hrs.length) return null;
-
-  const key = PROFILES[profileKey] ? profileKey : 'flyby';
-  const scores = hrs.map((h) => (h.scores?.[key] ?? scoreHour({ ...h, xwGust: h.cw?.xwGust }, key)));
-  const score = Math.min(...scores);
-  let risk = riskOf(score);
-  const tsH = hrs.filter((h) => [95, 96, 99].includes(h.code)).length;
-  if (tsH >= 2) risk = RISK_SEVERE;
-  else if (tsH > 0 && !['high', 'severe'].includes(risk.key)) risk = RISK_HIGH;
-
-  const bases = hrs.map((h) => h.ceiling).filter((v) => v != null);
-  const viss = hrs.map((h) => h.visKm).filter((v) => v != null);
-  const gusts = hrs.map((h) => h.gust ?? h.wind).filter((v) => v != null);
-  const xws = hrs.map((h) => h.cw?.xwGust).filter((v) => v != null);
+  const hours = day ? day.hours.filter((h) => h.hour * 60 < e && h.hour * 60 + 60 > s) : [];
+  const cats = categoriesForItem(item).map((key) => {
+    const cat = SHOW_CATEGORIES[key];
+    const evals = hours.map((hour) => ({ hour, ...showHourLevel(hour, cat) }));
+    const worst = evals.length ? evals.reduce((a, b) => (b.level > a.level ? b : a)) : null;
+    return {
+      key, cat,
+      level: worst ? worst.level : null,
+      worstHour: worst ? worst.hour.hour : null,
+      reasons: worst ? worst.reasons : [],
+    };
+  });
+  const levels = cats.map((c) => c.level).filter((v) => v != null);
+  let level = null;
+  if (levels.length) {
+    const min = Math.min(...levels);
+    const max = Math.max(...levels);
+    if (min === 3) level = 3;
+    else if (max >= 2 && min <= 1) level = 1;
+    else if (min === 2) level = 2;
+    else level = max;
+  }
+  const bases = hours.map((h) => h.ceiling).filter((v) => v != null);
+  const viss = hours.map((h) => h.visKm).filter((v) => v != null);
+  const gusts = hours.map((h) => h.gust ?? h.wind).filter((v) => v != null);
+  const xws = hours.map((h) => h.cw?.xwGust).filter((v) => v != null);
   const baseMin = bases.length ? Math.min(...bases) : null;
   const visMin = viss.length ? Math.min(...viss) : null;
   const gustMax = gusts.length ? Math.max(...gusts) : null;
   const xwMax = xws.length ? Math.max(...xws) : null;
-
-  const th = PROFILES[key].thresholds;
-  const flags = [];
-  if (baseMin != null && baseMin < th.ceiling) flags.push('低云');
-  if (visMin != null && visMin < th.vis) flags.push('低能见度');
-  if (gustMax != null && gustMax > th.gust) flags.push('阵风');
-  if (xwMax != null && xwMax > th.xw) flags.push('侧风');
-  if (tsH) flags.push('雷暴');
-
-  return { score, risk, baseMin, visMin, gustMax, xwMax, tsH, flags, profile: key };
+  const parts = [];
+  if (baseMin != null) parts.push(`云 ${Math.round(baseMin)}m`);
+  if (visMin != null) parts.push(`能见 ${visMin.toFixed(1)}km`);
+  if (gustMax != null) parts.push(`阵风 ${Math.round(gustMax)}`);
+  if (xwMax != null) parts.push(`侧风 ${Math.round(xwMax)}kt`);
+  const reasons = [];
+  for (const c of cats) for (const reason of c.reasons) if (!reasons.includes(reason)) reasons.push(reason);
+  const why = reasons.length ? reasons.slice(0, 4).join('、') : (level == null ? '无数据' : '阈值内');
+  const feasible = cats.filter((c) => c.level != null && c.level <= 1).map((c) => c.cat.short);
+  const blocked = cats.filter((c) => c.level != null && c.level >= 2).map((c) => c.cat.short);
+  let action = '—';
+  if (level != null) {
+    if (level === 0) action = '按计划';
+    else if (level === 1) action = feasible.length && blocked.length ? `保留${feasible.join('/')}科目` : '注意窗口';
+    else if (level === 2) {
+      const restrictable = cats.filter((c) => c.level === 2).map((c) => c.cat.short);
+      action = restrictable.length && blocked.length ? `仅${restrictable.join('/')}待窗口` : '压缩/顺延';
+    }
+    else action = '取消/改期';
+  }
+  return { level, cats, cond: parts.join(' · ') || '—', why, action, feasible, blocked };
 }
 
-function scheduleAction(riskKey, date) {
-  const backup = date === '2026-12-12' ? '12/13' : '12/12';
-  if (riskKey === 'low' || riskKey === 'fair') return { text: '按计划', cls: 'ok' };
-  if (riskKey === 'mid') return { text: '限制作业', cls: 'limit' };
-  if (riskKey === 'high') return { text: `压缩/顺延`, cls: 'stop' };
-  return { text: `取消/改至 ${backup}`, cls: 'stop' };
+function evalDay(date) {
+  const analysis = STATE.analysis[STATE.model];
+  const day = analysis?.days.get(date);
+  if (!day) return null;
+  const items = SCHEDULE[date]?.items ?? [];
+  let hours;
+  if (items.length) {
+    const showStart = Math.min(...items.map((item) => toMinutes(item[0])));
+    const showEnd = Math.max(...items.map((item) => toMinutes(item[1])));
+    hours = day.hours.filter((h) => h.hour * 60 < showEnd && h.hour * 60 + 60 > showStart);
+  } else {
+    hours = day.hours.filter((h) => h.hour >= AIRSHOW_HOUR_START && h.hour <= AIRSHOW_HOUR_END);
+  }
+  if (!hours.length) return null;
+  const cats = {};
+  for (const key of SHOW_CATEGORY_ORDER) cats[key] = evalCategory(hours, SHOW_CATEGORIES[key]);
+  if (SHOW_CATEGORY_ORDER.every((key) => cats[key].level == null)) {
+    return { cats, overall: { level: null, text: '该日模式数据不足，暂无法综合评定。' } };
+  }
+  const lv = (key) => (cats[key].level == null ? 3 : cats[key].level);
+  let level;
+  let text;
+  if (lv('vertical') === 0) {
+    level = 0;
+    text = '垂直与水平特技窗口良好，直升机/重型机可执行。';
+  } else if (lv('horizontal') <= 1 || lv('helicopter') <= 1) {
+    level = 1;
+    const names = [];
+    if (lv('horizontal') <= 1) names.push('水平特技');
+    if (lv('helicopter') <= 1) names.push('直升机');
+    const notes = [];
+    if (lv('horizontal') <= 1 && cats.horizontal.bestHour != null) notes.push(`水平最佳 ${pad2(cats.horizontal.bestHour)}:00 前后`);
+    else if (lv('helicopter') <= 1 && cats.helicopter.bestHour != null) notes.push(`直升机最佳 ${pad2(cats.helicopter.bestHour)}:00 前后`);
+    text = `${names.join('、')}有可飞窗口；垂直特技${lv('vertical') >= 2 ? '不宜' : '窗口有限'}。${notes.length ? notes.join('；') + '。' : ''}`;
+  } else if ([lv('heavy'), lv('light'), lv('formation'), lv('nonAero')].some((value) => value <= 1)) {
+    level = 2;
+    const names = [];
+    if (lv('heavy') <= 1) names.push('重型机');
+    if (lv('light') <= 1) names.push('轻型机');
+    if (lv('formation') <= 1) names.push('通场/编队');
+    if (lv('nonAero') <= 1) names.push('非特技');
+    const restricted = SHOW_CATEGORY_ORDER.filter((key) => lv(key) === 2).map((key) => SHOW_CATEGORIES[key].label);
+    const blocked = SHOW_CATEGORY_ORDER.filter((key) => lv(key) === 3).map((key) => SHOW_CATEGORIES[key].label);
+    const parts = [`仅${names.join('、') || '有限科目'}可执行`];
+    if (restricted.length) parts.push(`${restricted.join('、')}受限`);
+    if (blocked.length) parts.push(`${blocked.join('、')}不宜`);
+    text = `${parts.join('；')}。`;
+  } else if (SHOW_CATEGORY_ORDER.some((key) => lv(key) === 2)) {
+    level = 2;
+    text = '各科目普遍受限，仅短暂窗口，建议压缩或顺延。';
+  } else {
+    level = 3;
+    text = '云底/能见度/雷暴等限制明显，建议取消或改期。';
+  }
+  return { cats, overall: { level, text } };
+}
+
+function scheduleDateLabel(date, today, tomorrow) {
+  if (date === tomorrow) return '明日适飞条件';
+  if (date === today) return '今日适飞条件';
+  return '当日适飞条件';
 }
 
 function renderSchedule() {
@@ -1295,88 +1554,152 @@ function renderSchedule() {
   if (!analysis || !data) return;
 
   const dates = dateRange(AIRSHOW_START, AIRSHOW_END);
-  const sel = dates.includes(STATE.selectedDate) ? STATE.selectedDate : dates[0];
+  if (!STATE.scheduleDate) STATE.scheduleDate = defaultScheduleDate();
+  const sel = dates.includes(STATE.scheduleDate) ? STATE.scheduleDate : dates[0];
+  STATE.scheduleDate = sel;
+
+  const now = shanghaiNow();
+  const today = now.date;
+  const tomorrow = addDays(today, 1);
+  const tomorrowInRange = tomorrow >= AIRSHOW_START && tomorrow <= AIRSHOW_END;
   const entry = SCHEDULE[sel];
   const items = entry ? entry.items : [];
-  const now = shanghaiNow();
+  const showStart = items.length ? items.map((item) => item[0]).reduce((a, b) => (a < b ? a : b)) : `${pad2(AIRSHOW_HOUR_START)}:00`;
+  const showEnd = items.length ? items.map((item) => item[1]).reduce((a, b) => (a > b ? a : b)) : `${pad2(AIRSHOW_HOUR_END)}:00`;
+  const dayEvals = new Map(dates.map((date) => [date, evalDay(date)]));
+  const dayEval = dayEvals.get(sel) || null;
+  const overall = dayEval?.overall ?? { level: null, text: '该日模式数据不足，暂无法综合评定。' };
+  const overallCls = overall.level == null ? 'rk-na' : SHOW_LEVELS[overall.level].cls;
+  const overallLabel = overall.level == null ? '暂无数据' : `${SHOW_LEVELS[overall.level].word} · ${SHOW_LEVELS[overall.level].label}`;
+  const modelLabel = MODELS.find((model) => model.key === STATE.model)?.label || STATE.model;
 
   const tabs = dates.map((date) => {
-    const d = analysis.days.get(date);
-    const risk = d ? d.risk : { key: 'na', label: '—' };
+    const e = dayEvals.get(date);
+    const lvl = e?.overall.level;
+    const cls = lvl == null ? 'rk-na' : SHOW_LEVELS[lvl].cls;
+    const word = lvl == null ? '—' : SHOW_LEVELS[lvl].word;
     const active = date === sel;
     return `<button type="button" class="chip sched-tab ${active ? 'active' : ''}" data-sched-date="${date}" aria-pressed="${active}">
       <b>${monthDay(date)}</b>
       <span>${weekday(date)}</span>
-      <i class="rk-${risk.key}">${risk.label}</i>
+      <i class="${cls}">${word}</i>
     </button>`;
   }).join('');
 
-  const counts = { ok: 0, limit: 0, stop: 0 };
-  let rows = '';
-  for (const item of items) {
-    const [start, end, team, fleet, profileKey] = item;
+  const entries = items.map((item) => ({ item, result: evalItem(sel, item) }));
+  const counts = [0, 0, 0, 0];
+  let naCount = 0;
+  for (const { result } of entries) {
+    if (result.level == null) naCount += 1;
+    else counts[result.level] += 1;
+  }
+
+  const catCards = SHOW_CATEGORY_ORDER.map((key) => {
+    const e = dayEval?.cats[key] ?? {
+      cat: SHOW_CATEGORIES[key], level: null, bestHour: null, bestLevel: null,
+      bestReasons: [], flyable: 0, total: 0, note: '无数据',
+    };
+    const lvl = e.level;
+    const cls = lvl == null ? 'rk-na' : SHOW_LEVELS[lvl].cls;
+    const label = lvl == null ? '无数据' : `${SHOW_LEVELS[lvl].word} · ${SHOW_LEVELS[lvl].label}`;
+    const bestText = e.bestHour == null ? '—' : `${pad2(e.bestHour)}:00–${pad2((e.bestHour + 1) % 24)}:00`;
+    const bestLabel = e.bestHour != null && lvl != null && lvl > 1 ? '相对最佳' : '最佳';
+    let limit = '阈值内';
+    if (lvl == null) limit = '无数据';
+    else if (e.note === '无适飞窗口' || e.note === '仅受限窗口') limit = e.bestReasons.length ? `${e.note} · ${e.bestReasons.join('、')}` : e.note;
+    else if (e.note) limit = e.note;
+    else if (e.bestReasons.length) limit = e.bestReasons.join('、');
+    return `<div class="sched-cat ${cls}">
+      <div class="cat-head"><b>${esc(e.cat.label)}</b><span class="badge ${cls}">${esc(label)}</span></div>
+      <p class="cat-note">${esc(e.cat.note)}</p>
+      <div class="cat-threshold">${esc(thresholdText(e.cat))}</div>
+      <div class="cat-meta"><span>${bestLabel} ${bestText}</span><span>适飞 ${e.flyable}/${e.total}h</span></div>
+      <div class="cat-limit">${esc(limit)}</div>
+    </div>`;
+  }).join('');
+
+  const rows = entries.map(({ item, result }) => {
+    const [start, end, team, fleet] = item;
     const mins = toMinutes(end) - toMinutes(start);
-    const r = scheduleRisk(sel, item);
-    let risk = { key: 'na', label: '—', suit: '无数据' };
-    let action = { text: '—', cls: 'na' };
-    let cond = '—';
-    let why = '';
-    if (r) {
-      risk = r.risk;
-      action = scheduleAction(risk.key, sel);
-      const parts = [];
-      if (r.baseMin != null) parts.push(`云 ${Math.round(r.baseMin)}m`);
-      if (r.visMin != null) parts.push(`能见 ${r.visMin.toFixed(1)}km`);
-      if (r.gustMax != null) parts.push(`阵风 ${Math.round(r.gustMax)}`);
-      if (r.xwMax != null) parts.push(`侧风 ${Math.round(r.xwMax)}kt`);
-      cond = parts.join(' · ');
-      why = r.flags.length ? r.flags.join('、') : '阈值内';
-      if (['low', 'fair'].includes(risk.key)) counts.ok += 1;
-      else if (risk.key === 'mid') counts.limit += 1;
-      else counts.stop += 1;
-    }
     const isNow = sel === now.date && now.hour * 60 >= toMinutes(start) && now.hour * 60 < toMinutes(end);
-    rows += `<tr class="sched-row rk-${risk.key} ${isNow ? 'is-now' : ''}">
+    const badges = result.cats.map((c) => {
+      const lvl = c.level;
+      const cls = lvl == null ? 'rk-na' : SHOW_LEVELS[lvl].cls;
+      const label = lvl == null ? '—' : SHOW_LEVELS[lvl].label;
+      return `<span class="badge ${cls} cat-tag">${esc(c.cat.short)} ${esc(label)}</span>`;
+    }).join('');
+    const actionCls = result.level == null ? 'rk-na' : SHOW_LEVELS[result.level].cls;
+    return `<tr class="sched-row ${actionCls} ${isNow ? 'is-now' : ''}">
       <td class="num">${start}–${end}${isNow ? '<span class="now">现在</span>' : ''}</td>
       <td class="team">${esc(team)}${fleet ? ` <span class="fleet">${esc(fleet)}</span>` : ''}</td>
       <td class="num">${mins} 分</td>
-      <td class="cond">${cond}<br><span class="why">${esc(why)}</span></td>
-      <td><span class="badge rk-${risk.key}">${esc(risk.label)} · ${esc(risk.suit)}</span></td>
-      <td class="act">${esc(action.text)}</td>
+      <td class="cond">${esc(result.cond)}<br><span class="why">${esc(result.why)}</span></td>
+      <td><div class="sched-risk-badges">${badges}</div></td>
+      <td class="act ${actionCls}">${esc(result.action)}</td>
     </tr>`;
-  }
+  }).join('');
 
   el.innerHTML = `
     <div class="panel-head">
       <div>
-        <div class="eyebrow">SHOW · ${entry ? esc(entry.label) : '日程'} · ${monthDay(sel)} ${weekday(sel)}</div>
+        <div class="eyebrow">SHOW · ${entry ? esc(entry.label) : '日程'} · ${monthDay(sel)} ${weekday(sel)}${sel === tomorrow ? ' · 明日' : ''}</div>
         <h2>每日表演日程与风险</h2>
       </div>
-      <div class="switch small sched-tabs" role="group" aria-label="选择日期">${tabs}</div>
+      <div class="sched-head-actions">
+        ${tomorrowInRange ? `<button type="button" class="chip ${sel === tomorrow ? 'active' : ''}" data-sched-tomorrow aria-pressed="${sel === tomorrow}">明日 ${monthDay(tomorrow)}</button>` : ''}
+        <div class="switch small sched-tabs" role="group" aria-label="选择日期">${tabs}</div>
+      </div>
     </div>
+    <div class="sched-overall ${overallCls}">
+      <div class="sched-overall-main">
+        <div class="eyebrow">${esc(scheduleDateLabel(sel, today, tomorrow))} · ${monthDay(sel)} ${weekday(sel)} · 日程 ${showStart}–${showEnd}</div>
+        <div class="sched-grade">${esc(overallLabel)}</div>
+        <p>${esc(overall.text)}</p>
+      </div>
+      <div class="sched-overall-side">
+        <div class="sched-legend">
+          ${SHOW_LEVELS.map((level) => `<span class="badge ${level.cls}">${level.word} · ${level.label}</span>`).join('')}
+        </div>
+        <div class="sched-model">模式 ${esc(modelLabel)}</div>
+      </div>
+    </div>
+    <div class="sched-cats">${catCards}</div>
     <div class="sched-summary">
-      <span class="badge rk-low">按计划 ${counts.ok} 项</span>
-      <span class="badge rk-mid">限制作业 ${counts.limit} 项</span>
-      <span class="badge rk-high">压缩/取消 ${counts.stop} 项</span>
+      <span class="sched-summary-label">逐项处置</span>
+      ${SHOW_LEVELS.map((level, index) => `<span class="badge ${level.cls}">${level.word} · ${level.label} ${counts[index]} 项</span>`).join('')}
+      ${naCount ? `<span class="badge rk-na">无数据 ${naCount} 项</span>` : ''}
     </div>
     <div class="table-scroll">
       <table class="sched-table">
         <caption class="sr-only">表演日程与逐项风险</caption>
-        <thead><tr><th>时间</th><th>表演项目</th><th>时长</th><th>关键气象</th><th>风险</th><th>处置</th></tr></thead>
+        <thead><tr><th>时间</th><th>表演项目</th><th>时长</th><th>关键气象</th><th>科目 · 风险</th><th>处置</th></tr></thead>
         <tbody>${rows || '<tr><td colspan="6" class="empty">该日暂无日程数据。</td></tr>'}</tbody>
       </table>
     </div>
-    <p class="hint">风险按各科目阈值逐项计算（特技：云底&lt;450m、能见&lt;5km、阵风&gt;40km/h、侧风&gt;18kt；通场/编队与非特技依次放宽）。日程来源：第十六届中国航展飞行表演时刻表；因天气等不可抗力，表演可能调整或取消，以当日实际为准。</p>
+    <p class="hint">综合等级与科目矩阵按当日日程时段（${showStart}–${showEnd}）评估，窗口外整点不计入。绿=适飞，黄绿=基本适飞/窗口有限，橙=受限（压缩/顺延），红=不宜（取消/改期）。垂直特技对云底要求最高，水平特技与直升机其次，重型机比轻型机更耐风。能见度数据缺失时按「受限」保守处理；基于当前所选模式，模式间存在差异，以当日实况为准。</p>
   `;
 
   el.querySelectorAll('[data-sched-date]').forEach((button) => {
     button.addEventListener('click', () => {
-      STATE.selectedDate = button.dataset.schedDate;
+      const date = button.dataset.schedDate;
+      STATE.selectedDate = date;
+      STATE.scheduleDate = date;
       renderStrip();
       renderDay();
       renderSchedule();
     });
   });
+
+  const tomorrowButton = el.querySelector('[data-sched-tomorrow]');
+  if (tomorrowButton) {
+    tomorrowButton.addEventListener('click', () => {
+      STATE.selectedDate = tomorrow;
+      STATE.scheduleDate = tomorrow;
+      renderStrip();
+      renderDay();
+      renderSchedule();
+    });
+  }
 }
 
 function divergenceFor(date, models) {
