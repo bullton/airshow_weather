@@ -2393,3 +2393,144 @@ details pre {
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- show schedule ---------- */
+
+.schedule {
+  margin-top: 16px;
+}
+
+.schedule .panel-head {
+  margin-bottom: 14px;
+}
+
+.sched-tabs {
+  gap: 6px;
+}
+
+.sched-tab {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 5px 9px;
+  line-height: 1.15;
+}
+
+.sched-tab b {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.sched-tab span {
+  font-size: 9.5px;
+  color: var(--dim);
+}
+
+.sched-tab i {
+  font-style: normal;
+  font-size: 9px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.sched-tab.active {
+  border-color: rgba(95, 227, 192, 0.5);
+  background: rgba(95, 227, 192, 0.1);
+}
+
+.sched-summary {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.sched-table {
+  min-width: 780px;
+}
+
+.sched-table thead th {
+  text-align: left;
+}
+
+.sched-table tbody td {
+  text-align: left;
+  white-space: normal;
+  vertical-align: top;
+}
+
+.sched-table td.num {
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.sched-table td.team {
+  color: var(--text);
+  min-width: 190px;
+}
+
+.sched-table .fleet {
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.sched-table td.cond {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+  min-width: 180px;
+}
+
+.sched-table .why {
+  color: var(--risk-high-fg);
+  font-size: 10.5px;
+}
+
+.sched-table td.act {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sched-table tr.rk-low td.act,
+.sched-table tr.rk-fair td.act {
+  color: var(--risk-low-fg);
+}
+
+.sched-table tr.rk-mid td.act {
+  color: var(--risk-mid-fg);
+}
+
+.sched-table tr.rk-high td.act,
+.sched-table tr.rk-severe td.act {
+  color: var(--risk-severe-fg);
+}
+
+.sched-table tr.rk-high td,
+.sched-table tr.rk-severe td {
+  background: rgba(224, 91, 91, 0.045);
+}
+
+.sched-table tr.rk-mid td {
+  background: rgba(227, 176, 75, 0.045);
+}
+
+@media (max-width: 640px) {
+  .schedule .panel-head {
+    gap: 10px;
+  }
+
+  .sched-tabs {
+    width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+  }
+
+  .sched-tab {
+    flex: 0 0 auto;
+  }
+}

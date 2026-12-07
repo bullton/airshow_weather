@@ -103,6 +103,149 @@ const FACTOR_TEXT = {
 
 const WD = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
+/* ---------- show schedule (第十六届中国航展飞行表演时刻表) ---------- */
+/* item: [开始, 结束, 表演单位/项目, 规模, 科目类型] */
+
+const SCHEDULE = {
+  '2026-12-07': {
+    label: '开幕日',
+    items: [
+      ['10:20', '10:50', '中国空军“八一”飞行表演队', '7架', 'aerobatic'],
+      ['10:50', '10:58', '中国空军军机表演', '', 'aerobatic'],
+      ['10:58', '11:08', '中国空军军机表演', '', 'aerobatic'],
+      ['11:08', '11:20', '中国空军军机表演', '', 'aerobatic'],
+      ['11:20', '11:28', '中国空军军机表演', '', 'aerobatic'],
+      ['11:28', '11:40', '中国空军军机表演', '', 'aerobatic'],
+      ['11:40', '11:50', '中国空军军机表演', '', 'aerobatic'],
+      ['11:50', '12:20', '俄罗斯空军“勇士”表演队', '6架', 'aerobatic'],
+      ['12:20', '12:35', '海军直升机编队表演', '4架', 'nonAero'],
+      ['12:35', '12:45', '海军军机表演', '', 'aerobatic'],
+      ['12:45', '12:55', '海军混合编队飞行表演', '5架', 'flyby'],
+      ['12:55', '13:10', '陆军直升机编队表演', '5架', 'nonAero'],
+      ['13:10', '13:23', '商飞C909', '', 'nonAero'],
+      ['13:23', '13:38', '航空工业AG600', '', 'flyby'],
+      ['13:38', '13:50', '航空工业新舟60搜救机', '', 'nonAero'],
+      ['13:50', '14:20', '阿联酋空军“骑士”表演队', '7架', 'aerobatic'],
+    ],
+  },
+  '2026-12-08': {
+    label: '专业日',
+    items: [
+      ['11:00', '11:30', '中国空军“八一”飞行表演队', '7架', 'aerobatic'],
+      ['11:30', '11:38', '中国空军军机表演', '', 'aerobatic'],
+      ['11:38', '11:48', '中国空军军机表演', '', 'aerobatic'],
+      ['11:48', '12:00', '中国空军军机表演', '', 'aerobatic'],
+      ['12:00', '12:08', '中国空军军机表演', '', 'aerobatic'],
+      ['12:08', '12:20', '中国空军军机表演', '', 'aerobatic'],
+      ['12:20', '12:30', '中国空军军机表演', '', 'aerobatic'],
+      ['12:30', '12:45', '海军直升机编队表演', '4架', 'nonAero'],
+      ['12:45', '13:15', '俄罗斯空军“勇士”表演队', '6架', 'aerobatic'],
+      ['13:15', '13:45', '阿联酋空军“骑士”表演队', '7架', 'aerobatic'],
+      ['13:45', '13:55', '海军军机表演', '', 'aerobatic'],
+      ['13:55', '14:05', '海军混合编队飞行表演', '5架', 'flyby'],
+      ['14:05', '14:20', '陆军直升机编队表演', '5架', 'nonAero'],
+      ['14:20', '14:33', '商飞C909', '', 'nonAero'],
+      ['14:33', '14:48', '航空工业AG600', '', 'flyby'],
+      ['14:48', '15:00', '航空工业新舟60搜救机', '', 'nonAero'],
+    ],
+  },
+  '2026-12-09': {
+    label: '专业日',
+    items: [
+      ['11:00', '11:30', '中国空军“八一”飞行表演队', '7架', 'aerobatic'],
+      ['11:30', '11:38', '中国空军军机表演', '', 'aerobatic'],
+      ['11:38', '11:48', '中国空军军机表演', '', 'aerobatic'],
+      ['11:48', '12:00', '中国空军军机表演', '', 'aerobatic'],
+      ['12:00', '12:08', '中国空军军机表演', '', 'aerobatic'],
+      ['12:08', '12:20', '中国空军军机表演', '', 'aerobatic'],
+      ['12:20', '12:30', '中国空军军机表演', '', 'aerobatic'],
+      ['12:30', '12:45', '海军直升机编队表演', '4架', 'nonAero'],
+      ['12:45', '13:15', '俄罗斯空军“勇士”表演队', '6架', 'aerobatic'],
+      ['13:15', '13:25', '海军军机表演', '', 'aerobatic'],
+      ['13:25', '13:35', '海军混合编队飞行表演', '5架', 'flyby'],
+      ['13:35', '13:50', '陆军直升机编队表演', '5架', 'nonAero'],
+      ['13:50', '14:05', '商飞C909', '', 'nonAero'],
+      ['14:05', '14:20', '航空工业AG600', '', 'flyby'],
+    ],
+  },
+  '2026-12-10': {
+    label: '专业日',
+    items: [
+      ['11:00', '11:30', '中国空军“八一”飞行表演队', '7架', 'aerobatic'],
+      ['11:30', '11:38', '中国空军军机表演', '', 'aerobatic'],
+      ['11:38', '11:48', '中国空军军机表演', '', 'aerobatic'],
+      ['11:48', '12:00', '中国空军军机表演', '', 'aerobatic'],
+      ['12:00', '12:08', '中国空军军机表演', '', 'aerobatic'],
+      ['12:08', '12:20', '中国空军军机表演', '', 'aerobatic'],
+      ['12:20', '12:30', '中国空军军机表演', '', 'aerobatic'],
+      ['12:30', '12:45', '海军直升机编队表演', '4架', 'nonAero'],
+      ['12:45', '13:15', '俄罗斯空军“勇士”表演队', '6架', 'aerobatic'],
+      ['13:15', '13:45', '阿联酋空军“骑士”表演队', '7架', 'aerobatic'],
+      ['13:45', '13:55', '海军军机表演', '', 'aerobatic'],
+      ['13:55', '14:05', '海军混合编队飞行表演', '5架', 'flyby'],
+      ['14:05', '14:20', '陆军直升机编队表演', '5架', 'nonAero'],
+      ['14:20', '14:35', '航空工业AG600', '', 'flyby'],
+      ['14:35', '14:47', '航空工业新舟60搜救机', '', 'nonAero'],
+    ],
+  },
+  '2026-12-11': {
+    label: '公众日',
+    items: [
+      ['11:00', '11:30', '中国空军“八一”飞行表演队', '7架', 'aerobatic'],
+      ['11:30', '11:38', '中国空军军机表演', '', 'aerobatic'],
+      ['11:38', '11:48', '中国空军军机表演', '', 'aerobatic'],
+      ['11:48', '12:00', '中国空军军机表演', '', 'aerobatic'],
+      ['12:00', '12:08', '中国空军军机表演', '', 'aerobatic'],
+      ['12:08', '12:20', '中国空军军机表演', '', 'aerobatic'],
+      ['12:20', '12:30', '中国空军军机表演', '', 'aerobatic'],
+      ['12:30', '12:45', '海军直升机编队表演', '4架', 'nonAero'],
+      ['12:45', '13:15', '俄罗斯空军“勇士”表演队', '6架', 'aerobatic'],
+      ['13:15', '13:45', '阿联酋空军“骑士”表演队', '7架', 'aerobatic'],
+      ['13:45', '13:55', '海军军机表演', '', 'aerobatic'],
+      ['13:55', '14:05', '海军混合编队飞行表演', '5架', 'flyby'],
+      ['14:05', '14:20', '陆军直升机编队表演', '5架', 'nonAero'],
+      ['14:20', '14:32', '航空工业新舟60搜救机', '', 'nonAero'],
+    ],
+  },
+  '2026-12-12': {
+    label: '公众日',
+    items: [
+      ['11:00', '11:30', '中国空军“八一”飞行表演队', '7架', 'aerobatic'],
+      ['11:30', '11:38', '中国空军军机表演', '', 'aerobatic'],
+      ['11:38', '11:48', '中国空军军机表演', '', 'aerobatic'],
+      ['11:48', '12:00', '中国空军军机表演', '', 'aerobatic'],
+      ['12:00', '12:08', '中国空军军机表演', '', 'aerobatic'],
+      ['12:08', '12:20', '中国空军军机表演', '', 'aerobatic'],
+      ['12:20', '12:30', '中国空军军机表演', '', 'aerobatic'],
+      ['12:30', '12:45', '海军直升机编队表演', '4架', 'nonAero'],
+      ['12:45', '13:15', '俄罗斯空军“勇士”表演队', '6架', 'aerobatic'],
+      ['13:15', '13:45', '阿联酋空军“骑士”表演队', '7架', 'aerobatic'],
+      ['13:45', '13:55', '海军军机表演', '', 'aerobatic'],
+      ['13:55', '14:05', '海军混合编队飞行表演', '5架', 'flyby'],
+      ['14:05', '14:20', '陆军直升机编队表演', '5架', 'nonAero'],
+      ['14:20', '14:35', '航空工业AG600', '', 'flyby'],
+    ],
+  },
+  '2026-12-13': {
+    label: '公众日',
+    items: [
+      ['11:00', '11:30', '中国空军“八一”飞行表演队', '7架', 'aerobatic'],
+      ['11:30', '11:38', '中国空军军机表演', '', 'aerobatic'],
+      ['11:38', '11:48', '中国空军军机表演', '', 'aerobatic'],
+      ['11:48', '12:00', '中国空军军机表演', '', 'aerobatic'],
+      ['12:00', '12:08', '中国空军军机表演', '', 'aerobatic'],
+      ['12:08', '12:20', '中国空军军机表演', '', 'aerobatic'],
+      ['12:20', '12:30', '中国空军军机表演', '', 'aerobatic'],
+      ['12:30', '12:45', '海军直升机编队表演', '4架', 'nonAero'],
+      ['12:45', '13:15', '俄罗斯空军“勇士”表演队', '6架', 'aerobatic'],
+      ['13:15', '13:45', '阿联酋空军“骑士”表演队', '7架', 'aerobatic'],
+      ['13:45', '13:55', '海军军机表演', '', 'aerobatic'],
+      ['13:55', '14:05', '海军混合编队飞行表演', '5架', 'flyby'],
+      ['14:05', '14:20', '陆军直升机编队表演', '5架', 'nonAero'],
+    ],
+  },
+};
+
 const STATE = {
   data: null,
   analysis: {},
@@ -870,6 +1013,7 @@ function renderStrip() {
       STATE.selectedDate = button.dataset.date;
       renderStrip();
       renderDay();
+      renderSchedule();
     });
   });
 }
@@ -1088,6 +1232,151 @@ function renderSide(day) {
       ${STATE.profile === 'mixed' ? '<p class="hint">综合风险取最宽松可实施科目；特技限制见上方科目敏感度。</p>' : ''}
     </div>
   `;
+}
+
+/* ---------- schedule rendering ---------- */
+
+function toMinutes(hhmm) {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + (m || 0);
+}
+
+function scheduleRisk(date, item) {
+  const analysis = STATE.analysis[STATE.model];
+  const day = analysis?.days.get(date);
+  if (!day) return null;
+  const [start, end, , , profileKey] = item;
+  const s = toMinutes(start);
+  const e = toMinutes(end);
+  const hrs = day.hours.filter((h) => h.hour * 60 < e && h.hour * 60 + 60 > s);
+  if (!hrs.length) return null;
+
+  const key = PROFILES[profileKey] ? profileKey : 'flyby';
+  const scores = hrs.map((h) => (h.scores?.[key] ?? scoreHour({ ...h, xwGust: h.cw?.xwGust }, key)));
+  const score = Math.min(...scores);
+  let risk = riskOf(score);
+  const tsH = hrs.filter((h) => [95, 96, 99].includes(h.code)).length;
+  if (tsH >= 2) risk = RISK_SEVERE;
+  else if (tsH > 0 && !['high', 'severe'].includes(risk.key)) risk = RISK_HIGH;
+
+  const bases = hrs.map((h) => h.ceiling).filter((v) => v != null);
+  const viss = hrs.map((h) => h.visKm).filter((v) => v != null);
+  const gusts = hrs.map((h) => h.gust ?? h.wind).filter((v) => v != null);
+  const xws = hrs.map((h) => h.cw?.xwGust).filter((v) => v != null);
+  const baseMin = bases.length ? Math.min(...bases) : null;
+  const visMin = viss.length ? Math.min(...viss) : null;
+  const gustMax = gusts.length ? Math.max(...gusts) : null;
+  const xwMax = xws.length ? Math.max(...xws) : null;
+
+  const th = PROFILES[key].thresholds;
+  const flags = [];
+  if (baseMin != null && baseMin < th.ceiling) flags.push('低云');
+  if (visMin != null && visMin < th.vis) flags.push('低能见度');
+  if (gustMax != null && gustMax > th.gust) flags.push('阵风');
+  if (xwMax != null && xwMax > th.xw) flags.push('侧风');
+  if (tsH) flags.push('雷暴');
+
+  return { score, risk, baseMin, visMin, gustMax, xwMax, tsH, flags, profile: key };
+}
+
+function scheduleAction(riskKey, date) {
+  const backup = date === '2026-12-12' ? '12/13' : '12/12';
+  if (riskKey === 'low' || riskKey === 'fair') return { text: '按计划', cls: 'ok' };
+  if (riskKey === 'mid') return { text: '限制作业', cls: 'limit' };
+  if (riskKey === 'high') return { text: `压缩/顺延`, cls: 'stop' };
+  return { text: `取消/改至 ${backup}`, cls: 'stop' };
+}
+
+function renderSchedule() {
+  const el = $('#schedule');
+  if (!el) return;
+  const analysis = STATE.analysis[STATE.model];
+  const data = STATE.data;
+  if (!analysis || !data) return;
+
+  const dates = dateRange(AIRSHOW_START, AIRSHOW_END);
+  const sel = dates.includes(STATE.selectedDate) ? STATE.selectedDate : dates[0];
+  const entry = SCHEDULE[sel];
+  const items = entry ? entry.items : [];
+  const now = shanghaiNow();
+
+  const tabs = dates.map((date) => {
+    const d = analysis.days.get(date);
+    const risk = d ? d.risk : { key: 'na', label: '—' };
+    const active = date === sel;
+    return `<button type="button" class="chip sched-tab ${active ? 'active' : ''}" data-sched-date="${date}" aria-pressed="${active}">
+      <b>${monthDay(date)}</b>
+      <span>${weekday(date)}</span>
+      <i class="rk-${risk.key}">${risk.label}</i>
+    </button>`;
+  }).join('');
+
+  const counts = { ok: 0, limit: 0, stop: 0 };
+  let rows = '';
+  for (const item of items) {
+    const [start, end, team, fleet, profileKey] = item;
+    const mins = toMinutes(end) - toMinutes(start);
+    const r = scheduleRisk(sel, item);
+    let risk = { key: 'na', label: '—', suit: '无数据' };
+    let action = { text: '—', cls: 'na' };
+    let cond = '—';
+    let why = '';
+    if (r) {
+      risk = r.risk;
+      action = scheduleAction(risk.key, sel);
+      const parts = [];
+      if (r.baseMin != null) parts.push(`云 ${Math.round(r.baseMin)}m`);
+      if (r.visMin != null) parts.push(`能见 ${r.visMin.toFixed(1)}km`);
+      if (r.gustMax != null) parts.push(`阵风 ${Math.round(r.gustMax)}`);
+      if (r.xwMax != null) parts.push(`侧风 ${Math.round(r.xwMax)}kt`);
+      cond = parts.join(' · ');
+      why = r.flags.length ? r.flags.join('、') : '阈值内';
+      if (['low', 'fair'].includes(risk.key)) counts.ok += 1;
+      else if (risk.key === 'mid') counts.limit += 1;
+      else counts.stop += 1;
+    }
+    const isNow = sel === now.date && now.hour * 60 >= toMinutes(start) && now.hour * 60 < toMinutes(end);
+    rows += `<tr class="sched-row rk-${risk.key} ${isNow ? 'is-now' : ''}">
+      <td class="num">${start}–${end}${isNow ? '<span class="now">现在</span>' : ''}</td>
+      <td class="team">${esc(team)}${fleet ? ` <span class="fleet">${esc(fleet)}</span>` : ''}</td>
+      <td class="num">${mins} 分</td>
+      <td class="cond">${cond}<br><span class="why">${esc(why)}</span></td>
+      <td><span class="badge rk-${risk.key}">${esc(risk.label)} · ${esc(risk.suit)}</span></td>
+      <td class="act">${esc(action.text)}</td>
+    </tr>`;
+  }
+
+  el.innerHTML = `
+    <div class="panel-head">
+      <div>
+        <div class="eyebrow">SHOW · ${entry ? esc(entry.label) : '日程'} · ${monthDay(sel)} ${weekday(sel)}</div>
+        <h2>每日表演日程与风险</h2>
+      </div>
+      <div class="switch small sched-tabs" role="group" aria-label="选择日期">${tabs}</div>
+    </div>
+    <div class="sched-summary">
+      <span class="badge rk-low">按计划 ${counts.ok} 项</span>
+      <span class="badge rk-mid">限制作业 ${counts.limit} 项</span>
+      <span class="badge rk-high">压缩/取消 ${counts.stop} 项</span>
+    </div>
+    <div class="table-scroll">
+      <table class="sched-table">
+        <caption class="sr-only">表演日程与逐项风险</caption>
+        <thead><tr><th>时间</th><th>表演项目</th><th>时长</th><th>关键气象</th><th>风险</th><th>处置</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="6" class="empty">该日暂无日程数据。</td></tr>'}</tbody>
+      </table>
+    </div>
+    <p class="hint">风险按各科目阈值逐项计算（特技：云底&lt;450m、能见&lt;5km、阵风&gt;40km/h、侧风&gt;18kt；通场/编队与非特技依次放宽）。日程来源：第十六届中国航展飞行表演时刻表；因天气等不可抗力，表演可能调整或取消，以当日实际为准。</p>
+  `;
+
+  el.querySelectorAll('[data-sched-date]').forEach((button) => {
+    button.addEventListener('click', () => {
+      STATE.selectedDate = button.dataset.schedDate;
+      renderStrip();
+      renderDay();
+      renderSchedule();
+    });
+  });
 }
 
 function divergenceFor(date, models) {
@@ -1723,6 +2012,7 @@ function renderAll() {
   renderAIPanel();
   renderStrip();
   renderDay();
+  renderSchedule();
   renderMultisource();
   renderAviation();
   renderFooter();
