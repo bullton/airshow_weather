@@ -11,7 +11,7 @@ const DETAIL_HOUR_END = 18;
 
 const MODELS = [
   { key: 'consensus', label: '共识' },
-  { key: 'best', label: '混合' },
+  { key: 'best', label: 'Best-match' },
   { key: 'ecmwf', label: 'ECMWF' },
   { key: 'gfs', label: 'GFS' },
   { key: 'metno', label: 'MET Norway' },
@@ -20,7 +20,6 @@ const MODELS = [
 ];
 const CONSENSUS_MODELS = ['ecmwf', 'gfs', 'metno', 'ukmo', 'cma'];
 const CONSENSUS_MIN_MODELS = 3;
-const CONSENSUS_LOW_CLOUD_PERCENTILE = 0.75;
 const WORST_MARGIN = 5;
 
 const RISK_LOW = { key: 'low', label: '低', suit: '适宜' };
@@ -618,9 +617,7 @@ function buildConsensusForecast(forecasts) {
         if (typeof value === 'number' && Number.isFinite(value)) values.push(value);
       }
       if (!values.length) return null;
-      return key === 'cloud_cover_low'
-        ? percentile(values, CONSENSUS_LOW_CLOUD_PERCENTILE)
-        : median(values);
+      return median(values);
     });
   }
 
@@ -653,7 +650,58 @@ function buildConsensusForecast(forecasts) {
     }
   }
 
+  hourly.ceiling = times.map((time, index) => {
+    const values = [];
+    for (const source of sources) {
+      const vis = hourlyValueAt(source, 'visibility', time, index);
+      const value = estimateCeiling(
+        hourlyValueAt(source, 'temperature_2m', time, index),
+        hourlyValueAt(source, 'dew_point_2m', time, index),
+        hourlyValueAt(source, 'cloud_cover_low', time, index),
+        typeof vis === 'number' ? vis / 1000 : null,
+      );
+      if (typeof value === 'number' && Number.isFinite(value)) values.push(value);
+    }
+    const med = median(values);
+    if (med != null) return med;
+    if (fallback && Array.isArray(fallback.time)) {
+      const vis = hourlyValueAt(fallback, 'visibility', time, index);
+      return estimateCeiling(
+        hourlyValueAt(fallback, 'temperature_2m', time, index),
+        hourlyValueAt(fallback, 'dew_point_2m', time, index),
+        hourlyValueAt(fallback, 'cloud_cover_low', time, index),
+        typeof vis === 'number' ? vis / 1000 : null,
+      );
+    }
+    return null;
+  });
+
   return { timezone: base.timezone, hourly };
+}
+
+const CEILING_FLOOR = 60;
+const CEILING_MIN_COVER = 15;
+const CEILING_HUMID_VIS = 8;
+
+function estimateCeiling(temp, dewp, lowCloud, visKm) {
+  if (typeof temp !== 'number' || typeof dewp !== 'number') return null;
+  if (typeof lowCloud !== 'number' || !Number.isFinite(lowCloud)) return null;
+  const moist = lowCloud >= CEILING_MIN_COVER
+    || (typeof visKm === 'number' && Number.isFinite(visKm) && visKm < CEILING_HUMID_VIS);
+  if (!moist) return null;
+  const lcl = 125 * Math.max(0, temp - dewp);
+  return Math.round(Math.min(Math.max(CEILING_FLOOR, lcl), 5000));
+}
+
+function smoothCeilings(values) {
+  const mapped = values.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 5000));
+  return mapped.map((v, i) => {
+    const window = [mapped[i - 1], mapped[i], mapped[i + 1]].filter((x) => typeof x === 'number');
+    if (window.length < 2) return v >= 4900 ? null : v;
+    window.sort((a, b) => a - b);
+    const med = window[Math.floor(window.length / 2)];
+    return med >= 4900 ? null : med;
+  });
 }
 
 function analyzeModel(forecast, profileKey = STATE.profile) {
@@ -672,29 +720,21 @@ function analyzeModel(forecast, profileKey = STATE.profile) {
     const dewp = pick('dew_point_2m', i);
     const lcl = temp != null && dewp != null ? 125 * Math.max(0, temp - dewp) : null;
     const lowCloud = pick('cloud_cover_low', i);
-    const ceiling = lowCloud != null && lowCloud >= 25 && lcl != null
-      ? Math.min(Math.max(20, lcl), 5000)
-      : null;
     const visRaw = pick('visibility', i);
     const visKm = visRaw != null ? visRaw / 1000 : null;
-    const wind = pick('wind_speed_10m', i);
-    const gust = pick('wind_gusts_10m', i);
-    const windDir = pick('wind_direction_10m', i);
-    const precip = pick('precipitation', i) ?? 0;
-    const code = pick('weather_code', i) ?? 0;
-    const cape = pick('cape', i);
-    const cw = crosswind(windDir, wind, gust);
-    const flight = flightCategory(visKm, ceiling);
-    const metrics = {
-      ceiling, visKm, gust, wind, xwGust: cw.xwGust, precip, code, cape,
-    };
-    const scores = profileScores(metrics);
-    const score = scores[profileKey] ?? scores.flyby;
-    const risk = riskOf(score);
+    const ceiling = Array.isArray(hourly.ceiling) && typeof hourly.ceiling[i] === 'number'
+      ? hourly.ceiling[i]
+      : estimateCeiling(temp, dewp, lowCloud, visKm);
 
     hours.push({
-      time, date, hour, temp, dewp, lcl, lowCloud, ceiling, visKm,
-      wind, gust, windDir, precip, code, cape, cw, flight, score, risk, scores,
+      time, date, hour, temp, dewp, lcl, lowCloud, ceiling,
+      visKm,
+      wind: pick('wind_speed_10m', i),
+      gust: pick('wind_gusts_10m', i),
+      windDir: pick('wind_direction_10m', i),
+      precip: pick('precipitation', i) ?? 0,
+      code: pick('weather_code', i) ?? 0,
+      cape: pick('cape', i),
       humidity: pick('relative_humidity_2m', i),
       cloud: pick('cloud_cover', i),
     });
@@ -704,6 +744,25 @@ function analyzeModel(forecast, profileKey = STATE.profile) {
   for (const hour of hours) {
     if (!byDate.has(hour.date)) byDate.set(hour.date, []);
     byDate.get(hour.date).push(hour);
+  }
+
+  for (const dayHours of byDate.values()) {
+    const smoothed = smoothCeilings(dayHours.map((hour) => hour.ceiling));
+    dayHours.forEach((hour, index) => { hour.ceiling = smoothed[index]; });
+  }
+
+  for (const hour of hours) {
+    const cw = crosswind(hour.windDir, hour.wind, hour.gust);
+    const metrics = {
+      ceiling: hour.ceiling, visKm: hour.visKm, gust: hour.gust, wind: hour.wind,
+      xwGust: cw.xwGust, precip: hour.precip, code: hour.code, cape: hour.cape,
+    };
+    const scores = profileScores(metrics);
+    hour.cw = cw;
+    hour.flight = flightCategory(hour.visKm, hour.ceiling);
+    hour.scores = scores;
+    hour.score = scores[profileKey] ?? scores.flyby;
+    hour.risk = riskOf(hour.score);
   }
 
   const days = new Map();
@@ -720,7 +779,8 @@ function aggregateDay(date, hours, profileKey = STATE.profile) {
   const scores = use.map((h) => h.score);
   const avg = mean(scores);
   const min = scores.length ? Math.min(...scores) : 0;
-  const score = Math.round(avg * 0.55 + min * 0.45);
+  const lowBand = percentile(scores, 0.25) ?? min;
+  const score = Math.round(avg * 0.7 + lowBand * 0.3);
   let risk = riskOf(score);
 
   const bases = use.map((h) => h.ceiling).filter((v) => v != null);
@@ -780,8 +840,8 @@ function profileBreakdown(day) {
   return ['aerobatic', 'flyby', 'nonAero'].map((key) => {
     const scores = use.map((h) => h.scores?.[key] ?? scoreHour({ ...h, xwGust: h.cw?.xwGust }, key));
     const avg = scores.length ? mean(scores) : 0;
-    const min = scores.length ? Math.min(...scores) : 0;
-    const score = Math.round(avg * 0.55 + min * 0.45);
+    const lowBand = percentile(scores, 0.25) ?? 0;
+    const score = Math.round(avg * 0.7 + lowBand * 0.3);
     const ts = use.some((h) => [95, 96, 99].includes(h.code));
     let risk = riskOf(score);
     if (ts && !['high', 'severe'].includes(risk.key)) risk = RISK_HIGH;
@@ -1609,11 +1669,13 @@ function evalItem(date, item) {
     };
   });
   const levels = cats.map((c) => c.level).filter((v) => v != null);
+  const verticalBlocked = cats.some((c) => c.key === 'vertical' && c.level === 3);
+  const horizontalUsable = cats.some((c) => c.key === 'horizontal' && c.level != null && c.level <= 1);
   let level = null;
   if (levels.length) {
     const min = Math.min(...levels);
     const max = Math.max(...levels);
-    if (min === 3) level = 3;
+    if (min === 3 || (verticalBlocked && !horizontalUsable)) level = 3;
     else if (max >= 2 && min <= 1) level = 1;
     else if (min === 2) level = 2;
     else level = max;

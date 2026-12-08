@@ -51,7 +51,7 @@ const SITE = {
 };
 
 const MODELS = [
-  { key: 'best', label: '混合', id: 'best_match' },
+  { key: 'best', label: 'Best-match', id: 'best_match' },
   { key: 'ecmwf', label: 'ECMWF', id: 'ecmwf_ifs025' },
   { key: 'gfs', label: 'GFS', id: 'gfs_seamless' },
   { key: 'metno', label: 'MET Norway', id: 'metno_seamless' },
@@ -377,8 +377,160 @@ function summarizeRows(rows) {
   };
 }
 
+const CEILING_FLOOR = 60;
+const CEILING_MIN_COVER = 15;
+const CEILING_HUMID_VIS = 8;
+const CONSENSUS_MODEL_KEYS = ['ecmwf', 'gfs', 'metno', 'ukmo', 'cma'];
+const CONSENSUS_MIN_MODELS = 3;
+
+function estimateCeiling(temp, dewp, lowCloud, visKm) {
+  if (typeof temp !== 'number' || typeof dewp !== 'number') return null;
+  if (typeof lowCloud !== 'number' || !Number.isFinite(lowCloud)) return null;
+  const moist = lowCloud >= CEILING_MIN_COVER
+    || (typeof visKm === 'number' && Number.isFinite(visKm) && visKm < CEILING_HUMID_VIS);
+  if (!moist) return null;
+  const lcl = 125 * Math.max(0, temp - dewp);
+  return Math.round(Math.min(Math.max(CEILING_FLOOR, lcl), 5000));
+}
+
+function medianOf(values) {
+  const valid = values.filter((v) => typeof v === 'number' && Number.isFinite(v)).sort((a, b) => a - b);
+  if (!valid.length) return null;
+  const mid = Math.floor(valid.length / 2);
+  return valid.length % 2 ? valid[mid] : (valid[mid - 1] + valid[mid]) / 2;
+}
+
+function smoothCeilings(values) {
+  const mapped = values.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 5000));
+  return mapped.map((v, i) => {
+    const window = [mapped[i - 1], mapped[i], mapped[i + 1]].filter((x) => typeof x === 'number');
+    if (window.length < 2) return v >= 4900 ? null : v;
+    window.sort((a, b) => a - b);
+    const med = window[Math.floor(window.length / 2)];
+    return med >= 4900 ? null : med;
+  });
+}
+
+function hourlyAt(hourly, key, time, index) {
+  const values = hourly?.[key];
+  if (!Array.isArray(values)) return null;
+  if (values.length === hourly.time.length && hourly.time[index] === time) return values[index];
+  const found = hourly.time.indexOf(time);
+  return found >= 0 ? values[found] : null;
+}
+
+function circularMeanDeg(entries) {
+  let sx = 0;
+  let sy = 0;
+  let total = 0;
+  for (const entry of entries) {
+    const weight = entry.weight > 0 ? entry.weight : 1;
+    const rad = (entry.dir * Math.PI) / 180;
+    sx += Math.cos(rad) * weight;
+    sy += Math.sin(rad) * weight;
+    total += weight;
+  }
+  if (!total) return null;
+  return (Math.atan2(sy, sx) * 180 / Math.PI + 360) % 360;
+}
+
+function modeWeatherCode(codes) {
+  if (!codes.length) return null;
+  const severe = codes.filter((code) => [95, 96, 99].includes(code));
+  if (severe.length >= 2) return Math.max(...severe);
+  const rest = codes.filter((code) => ![95, 96, 99].includes(code));
+  const pool = rest.length ? rest : severe;
+  const counts = new Map();
+  for (const code of pool) counts.set(code, (counts.get(code) || 0) + 1);
+  let best = null;
+  for (const [code, count] of counts) {
+    if (!best || count > best.count || (count === best.count && code > best.code)) best = { code, count };
+  }
+  return best ? best.code : null;
+}
+
+function buildConsensusForecast(forecasts) {
+  const sources = CONSENSUS_MODEL_KEYS
+    .map((key) => forecasts?.[key]?.hourly)
+    .filter((hourly) => hourly && Array.isArray(hourly.time));
+  if (sources.length < CONSENSUS_MIN_MODELS) return null;
+
+  const base = sources[0];
+  const times = base.time.slice();
+  const hourly = { time: times };
+  const numericKeys = HOURLY.filter((key) => key !== 'wind_direction_10m' && key !== 'weather_code');
+
+  for (const key of numericKeys) {
+    hourly[key] = times.map((time, index) => {
+      const values = [];
+      for (const source of sources) {
+        const value = hourlyAt(source, key, time, index);
+        if (typeof value === 'number' && Number.isFinite(value)) values.push(value);
+      }
+      return medianOf(values);
+    });
+  }
+
+  hourly.wind_direction_10m = times.map((time, index) => {
+    const entries = [];
+    for (const source of sources) {
+      const dir = hourlyAt(source, 'wind_direction_10m', time, index);
+      if (typeof dir !== 'number' || !Number.isFinite(dir)) continue;
+      const speed = hourlyAt(source, 'wind_speed_10m', time, index);
+      entries.push({ dir, weight: typeof speed === 'number' && speed > 0 ? speed : 1 });
+    }
+    return circularMeanDeg(entries);
+  });
+
+  hourly.weather_code = times.map((time, index) => {
+    const codes = [];
+    for (const source of sources) {
+      const code = hourlyAt(source, 'weather_code', time, index);
+      if (typeof code === 'number' && Number.isFinite(code)) codes.push(code);
+    }
+    return modeWeatherCode(codes);
+  });
+
+  const fallback = forecasts?.best?.hourly;
+  if (fallback && Array.isArray(fallback.time)) {
+    for (const key of [...numericKeys, 'wind_direction_10m', 'weather_code']) {
+      hourly[key] = hourly[key].map((value, index) => (
+        value == null ? hourlyAt(fallback, key, times[index], index) : value
+      ));
+    }
+  }
+
+  hourly.ceiling = times.map((time, index) => {
+    const values = [];
+    for (const source of sources) {
+      const vis = hourlyAt(source, 'visibility', time, index);
+      const value = estimateCeiling(
+        hourlyAt(source, 'temperature_2m', time, index),
+        hourlyAt(source, 'dew_point_2m', time, index),
+        hourlyAt(source, 'cloud_cover_low', time, index),
+        typeof vis === 'number' ? vis / 1000 : null,
+      );
+      if (typeof value === 'number' && Number.isFinite(value)) values.push(value);
+    }
+    const med = medianOf(values);
+    if (med != null) return med;
+    if (fallback && Array.isArray(fallback.time)) {
+      const vis = hourlyAt(fallback, 'visibility', time, index);
+      return estimateCeiling(
+        hourlyAt(fallback, 'temperature_2m', time, index),
+        hourlyAt(fallback, 'dew_point_2m', time, index),
+        hourlyAt(fallback, 'cloud_cover_low', time, index),
+        typeof vis === 'number' ? vis / 1000 : null,
+      );
+    }
+    return null;
+  });
+
+  return { timezone: base.timezone, hourly };
+}
+
 function buildDigest(data) {
-  const hourly = data.forecast?.best?.hourly;
+  const hourly = data.forecast?.consensus?.hourly || data.forecast?.best?.hourly;
   if (!hourly || !Array.isArray(hourly.time)) throw new Error('缺少逐小时预报');
 
   const value = (key, index) => (
@@ -395,11 +547,8 @@ function buildDigest(data) {
     const temp = value('temperature_2m', index);
     const dewp = value('dew_point_2m', index);
     const lowCloud = value('cloud_cover_low', index);
-    const lcl = temp != null && dewp != null ? 125 * Math.max(0, temp - dewp) : null;
-    const ceiling = lowCloud != null && lowCloud >= 25 && lcl != null
-      ? Math.min(Math.max(20, lcl), 5000)
-      : null;
     const visibility = value('visibility', index);
+    const ceiling = value('ceiling', index) ?? estimateCeiling(temp, dewp, lowCloud, visibility == null ? null : visibility / 1000);
     const wind = value('wind_speed_10m', index);
     const gust = value('wind_gusts_10m', index);
     const direction = value('wind_direction_10m', index);
@@ -417,6 +566,11 @@ function buildDigest(data) {
       precip: round(value('precipitation', index), 1),
       cloud: round(value('cloud_cover', index)),
     });
+  }
+
+  for (const rows of byDate.values()) {
+    const smoothed = smoothCeilings(rows.map((row) => row.ceiling));
+    rows.forEach((row, index) => { row.ceiling = smoothed[index]; });
   }
 
   const lines = [];
@@ -491,10 +645,7 @@ function buildDigest(data) {
         const temp = Array.isArray(other.temperature_2m) ? other.temperature_2m[index] : null;
         const dewp = Array.isArray(other.dew_point_2m) ? other.dew_point_2m[index] : null;
         const lowCloud = Array.isArray(other.cloud_cover_low) ? other.cloud_cover_low[index] : null;
-        const lcl = typeof temp === 'number' && typeof dewp === 'number'
-          ? 125 * Math.max(0, temp - dewp) : null;
-        const ceiling = typeof lowCloud === 'number' && lowCloud >= 25 && lcl != null
-          ? Math.min(Math.max(20, lcl), 5000) : null;
+        const ceiling = estimateCeiling(temp, dewp, lowCloud, typeof visibility === 'number' ? visibility / 1000 : null);
         otherRows.push({
           vis: typeof visibility === 'number' ? visibility / 1000 : null,
           gust: typeof gust === 'number' ? gust : null,
@@ -517,7 +668,7 @@ function buildDigest(data) {
         ? round(otherSummary.baseMin - summary.baseMin) : null;
       spread.push(`${label} 阵风 ${gustDelta == null ? '—' : `${gustDelta > 0 ? '+' : ''}${gustDelta}`}km/h、能见度 ${visDelta == null ? '—' : `${visDelta > 0 ? '+' : ''}${visDelta}`}km、云量 ${cloudDelta == null ? '—' : `${cloudDelta > 0 ? '+' : ''}${cloudDelta}%`}、云底 ${baseDelta == null ? '—' : `${baseDelta > 0 ? '+' : ''}${baseDelta}m`}`);
     }
-    if (spread.length) lines.push(`模式分歧（相对混合）：${spread.join('；')}。`);
+    if (spread.length) lines.push(`模式分歧（相对共识）：${spread.join('；')}。`);
   }
 
   lines.push('');
@@ -663,7 +814,7 @@ function buildBrief(data, ai, options = {}) {
 const AI_SYSTEM = [
   '你是资深航空气象分析员，负责为珠海航展飞行表演保障做中文研判。',
   '只能使用用户提供的数值预报与机场实况/预报，不得编造数据、机场、时刻或结论。',
-  '你会收到混合（best_match）、ECMWF、GFS、MET Norway、UKMO、CMA 以及 7Timer 的多源数据；注意各源覆盖范围、分辨率不同，7Timer 仅作参考。',
+  '你会收到共识（五 模式中位数）、ECMWF、GFS、MET Norway、UKMO、CMA 以及 7Timer 的多源数据；注意各源覆盖范围、分辨率不同，7Timer 仅作参考。',
   '页面顶部的最高风险日由前端多模式共识规则计算；你的 summary/days 只做解读，不要另立「最差日」或改变日期排序。若你不同意规则结论，写入 uncertainty，不要改写结论。',
   '航展含特技、通场/编队、非特技展示，敏感度不同：特技最严，通场/编队次之，非特技最宽；不要用单一特技阈值一刀切，应分科目说明限制程度。雷暴仍为停飞项。',
   '雷暴只能依据数据中的“雷暴清单”和逐时 TS=1 判断；清单外的日期禁止写雷暴、雷雨或对流停飞，也不得把某日雷暴挪到另一日。',
@@ -868,6 +1019,8 @@ async function buildData() {
 
   if (!forecasts.best) throw new Error('核心预报源不可用');
 
+  const consensus = buildConsensusForecast(forecasts);
+
   const [metar, taf, sevenTimer] = await Promise.all([
     fetchMetar().catch((error) => {
       warnings.push(`METAR 获取失败：${error.message || error}`);
@@ -892,7 +1045,7 @@ async function buildData() {
       label,
       coverage: forecasts[key] ? modelCoverage(forecasts[key]) : null,
     })),
-    forecast: forecasts,
+    forecast: { ...forecasts, consensus },
     aviation: { metar, taf },
     sevenTimer,
     warnings,
