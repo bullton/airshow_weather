@@ -2649,3 +2649,227 @@ details pre {
   .sched-overall { flex-direction: column; gap: 10px; }
   .sched-grade { font-size: 22px; }
 }
+
+
+/* ---------- v2: per-aircraft models, factor bars, nowcast & micro-tags ---------- */
+
+.nowcast-chip {
+  color: var(--accent);
+  background: rgba(95, 227, 192, 0.13);
+  border: 1px solid rgba(95, 227, 192, 0.35);
+}
+
+.nowcast-box {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(95, 227, 192, 0.28);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: rgba(95, 227, 192, 0.06);
+}
+.nowcast-box h4 {
+  font-size: 11px;
+  color: var(--accent);
+  letter-spacing: 0.04em;
+  margin-bottom: 4px;
+}
+.nowcast-box p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text);
+  line-height: 1.5;
+}
+.nowcast-box .taf-warn {
+  color: var(--risk-mid-fg);
+}
+
+.stat-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--dim);
+  font-family: var(--font-mono);
+}
+
+.ceil-tag,
+.sct-tag,
+.crowd-tag,
+.cal-dot,
+.delta-g,
+.est-mark {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  vertical-align: middle;
+}
+
+.ceil-tag {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(99, 179, 255, 0.14);
+  color: var(--accent-2);
+}
+
+.sct-tag {
+  color: var(--muted);
+}
+
+.crowd-tag {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(232, 131, 74, 0.18);
+  color: var(--risk-high-fg);
+}
+
+.cal-dot {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(95, 227, 192, 0.16);
+  color: var(--accent);
+}
+
+.delta-g {
+  color: var(--risk-mid-fg);
+}
+
+.est-mark {
+  color: var(--dim);
+}
+
+.cat-aircraft {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--accent-2);
+  font-family: var(--font-mono);
+}
+
+.sched-table .dur {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--dim);
+}
+
+.aircraft-tag {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--accent-2);
+  font-family: var(--font-mono);
+}
+
+.viewing-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.view-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 10px;
+  color: var(--muted);
+  background: rgba(99, 179, 255, 0.1);
+  border: 1px solid rgba(99, 179, 255, 0.22);
+}
+
+.factors-col {
+  min-width: 170px;
+}
+
+.factor-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.factor-bar-item {
+  display: grid;
+  grid-template-columns: 74px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.factor-bar-item b {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--text);
+  font-size: 10px;
+}
+
+.factor-bar-track {
+  display: block;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(151, 169, 186, 0.16);
+  overflow: hidden;
+}
+
+.factor-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+}
+
+.factor-ok {
+  font-size: 11px;
+  color: var(--risk-low-fg);
+}
+
+.sched-table td.act {
+  min-width: 145px;
+}
+
+.act-top {
+  margin-bottom: 3px;
+}
+
+.act-plan {
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.act-sub {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+#hourTable table {
+  min-width: 660px;
+  font-size: 11.5px;
+}
+
+#hourTable thead th {
+  padding: 7px 6px;
+}
+
+#hourTable tbody td {
+  padding: 6px 6px;
+}
+
+#hourTable thead th:nth-child(10),
+#hourTable thead th:nth-child(11),
+#hourTable tbody td:nth-child(10),
+#hourTable tbody td:nth-child(11) {
+  text-align: left;
+}
+
+#hourTable tbody td:nth-child(9) {
+  text-align: right;
+}
+
+.agree-tag {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--dim);
+  background: rgba(151, 169, 186, 0.1);
+}

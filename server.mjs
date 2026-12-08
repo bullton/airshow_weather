@@ -3,6 +3,20 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import {
+  AIRSHOW_END,
+  AIRSHOW_HOUR_END,
+  AIRSHOW_HOUR_START,
+  AIRSHOW_START,
+  AIRSHOW_TIME_LABEL,
+  HOURLY_ALL,
+  HOURLY_BOUNDARY,
+  HOURLY_CORE,
+  WX_TEXT,
+  round,
+} from './engine/meteo.mjs';
+import { CONSENSUS_MODEL_KEYS, buildWeightedConsensus } from './engine/consensus.mjs';
+import { SHOW_LEVELS, analyzeAllModels } from './engine/aircraft-models.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -31,11 +45,6 @@ try {
 } catch {
 }
 
-const AIRSHOW_START = '2026-12-07';
-const AIRSHOW_END = '2026-12-13';
-const AIRSHOW_HOUR_START = 10;
-const AIRSHOW_HOUR_END = 15;
-const AIRSHOW_TIME_LABEL = '10:30–15:30';
 const HISTORY_START = '2026-12-06';
 const WINDOW_END = '2026-12-15';
 
@@ -67,11 +76,10 @@ const AI_ENABLED = Boolean(AI_BASE && AI_KEY);
 let aiCache = { at: 0, data: null };
 let aiInflight = null;
 
-const HOURLY = [
-  'temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation',
-  'precipitation_probability', 'weather_code', 'cloud_cover', 'cloud_cover_low',
-  'cloud_cover_mid', 'cloud_cover_high', 'visibility', 'wind_speed_10m',
-  'wind_direction_10m', 'wind_gusts_10m', 'cape', 'pressure_msl',
+const HOURLY_TIERS = [
+  { name: 'pressure', fields: HOURLY_ALL },
+  { name: 'boundary', fields: [...HOURLY_CORE, ...HOURLY_BOUNDARY] },
+  { name: 'surface', fields: HOURLY_CORE },
 ];
 
 const DAILY = [
@@ -95,9 +103,13 @@ async function getJson(url, timeout = 25000) {
   try {
     const res = await fetch(url, {
       signal: controller.signal,
-      headers: { accept: 'application/json', 'user-agent': 'zhuhai-airshow-weather/1.0' },
+      headers: { accept: 'application/json', 'user-agent': 'zhuhai-airshow-weather/2.0' },
     });
-    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    if (!res.ok) {
+      const err = new Error(`${res.status} ${res.statusText}`);
+      err.status = res.status;
+      throw err;
+    }
     return await res.json();
   } finally {
     clearTimeout(timer);
@@ -105,22 +117,32 @@ async function getJson(url, timeout = 25000) {
 }
 
 async function fetchForecast(modelId, start, end) {
-  const params = new URLSearchParams({
-    latitude: String(SITE.lat),
-    longitude: String(SITE.lon),
-    hourly: HOURLY.join(','),
-    daily: DAILY.join(','),
-    timezone: 'Asia/Shanghai',
-    start_date: start,
-    end_date: end,
-    models: modelId,
-  });
-  const data = await getJson(`https://api.open-meteo.com/v1/forecast?${params}`, 35000);
-  return {
-    timezone: data.timezone || 'Asia/Shanghai',
-    hourly: data.hourly || null,
-    daily: data.daily || null,
-  };
+  let lastError = null;
+  for (const tier of HOURLY_TIERS) {
+    const params = new URLSearchParams({
+      latitude: String(SITE.lat),
+      longitude: String(SITE.lon),
+      hourly: tier.fields.join(','),
+      daily: DAILY.join(','),
+      timezone: 'Asia/Shanghai',
+      start_date: start,
+      end_date: end,
+      models: modelId,
+    });
+    try {
+      const data = await getJson(`https://api.open-meteo.com/v1/forecast?${params}`, 35000);
+      return {
+        timezone: data.timezone || 'Asia/Shanghai',
+        upperAirTier: tier.name,
+        hourly: data.hourly || null,
+        daily: data.daily || null,
+      };
+    } catch (error) {
+      lastError = error;
+      if (error?.status !== 400 || tier.name === 'surface') throw error;
+    }
+  }
+  throw lastError;
 }
 
 async function fetchMetar() {
@@ -142,6 +164,7 @@ async function fetchMetar() {
     dewp: r.dewp,
     wdir: r.wdir,
     wspd: r.wspd,
+    wgst: r.wgst ?? null,
     visib: r.visib,
     cover: r.cover,
     clouds: r.clouds || [],
@@ -175,12 +198,6 @@ function pad2(value) {
   return String(value).padStart(2, '0');
 }
 
-function round(value, digits = 0) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-  const factor = 10 ** digits;
-  return Math.round(value * factor) / factor;
-}
-
 function weekdayZh(date) {
   const value = new Date(`${date}T12:00:00+08:00`);
   if (Number.isNaN(value.getTime())) return '';
@@ -203,34 +220,6 @@ function shanghaiTime(input) {
 function shortDate(date) {
   return `${date.slice(5, 7)}/${date.slice(8, 10)}`;
 }
-
-function angleDiff(a, b) {
-  let diff = Math.abs(a - b) % 360;
-  if (diff > 180) diff = 360 - diff;
-  return diff;
-}
-
-function crosswindKt(dir, speed, gust) {
-  if (dir == null) return null;
-  const runway = angleDiff(dir, 47) <= angleDiff(dir, 227) ? 47 : 227;
-  const factor = Math.abs(Math.sin((angleDiff(dir, runway) * Math.PI) / 180));
-  const value = gust ?? speed;
-  if (value == null) return null;
-  return round((value * factor) / 1.852, 1);
-}
-
-const WX_TEXT = {
-  0: '晴', 1: '大部晴朗', 2: '多云', 3: '阴',
-  45: '雾', 48: '雾凇',
-  51: '小毛毛雨', 53: '毛毛雨', 55: '浓毛毛雨',
-  56: '冻毛毛雨', 57: '浓冻毛毛雨',
-  61: '小雨', 63: '中雨', 65: '大雨',
-  66: '冻雨', 67: '强冻雨',
-  71: '小雪', 73: '中雪', 75: '大雪', 77: '雪粒',
-  80: '小阵雨', 81: '阵雨', 82: '强阵雨',
-  85: '小阵雪', 86: '强阵雪',
-  95: '雷暴', 96: '雷暴伴冰雹', 99: '强雷暴伴冰雹',
-};
 
 function mean(values) {
   return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
@@ -359,232 +348,26 @@ function modelCoverage(forecast) {
   return first ? { first, last } : null;
 }
 
-function summarizeRows(rows) {
-  const collect = (key) => rows.map((row) => row[key]).filter((value) => value != null);
-  const min = (values) => (values.length ? Math.min(...values) : null);
-  const max = (values) => (values.length ? Math.max(...values) : null);
-  return {
-    baseMin: min(collect('ceiling')),
-    visMin: min(collect('vis')),
-    gustMax: max(collect('gust')),
-    xwMax: max(collect('xw')),
-    precipSum: round(rows.reduce((sum, row) => sum + (row.precip || 0), 0), 1),
-    cloudMean: (() => {
-      const values = collect('cloud');
-      return values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
-    })(),
-    tsHours: rows.filter((row) => [95, 96, 99].includes(row.code)).length,
-  };
-}
-
-const CEILING_FLOOR = 60;
-const CEILING_MIN_COVER = 15;
-const CEILING_HUMID_VIS = 8;
-const CONSENSUS_MODEL_KEYS = ['ecmwf', 'gfs', 'metno', 'ukmo', 'cma'];
-const CONSENSUS_MIN_MODELS = 3;
-
-function estimateCeiling(temp, dewp, lowCloud, visKm) {
-  if (typeof temp !== 'number' || typeof dewp !== 'number') return null;
-  if (typeof lowCloud !== 'number' || !Number.isFinite(lowCloud)) return null;
-  const moist = lowCloud >= CEILING_MIN_COVER
-    || (typeof visKm === 'number' && Number.isFinite(visKm) && visKm < CEILING_HUMID_VIS);
-  if (!moist) return null;
-  const lcl = 125 * Math.max(0, temp - dewp);
-  return Math.round(Math.min(Math.max(CEILING_FLOOR, lcl), 5000));
-}
-
-function medianOf(values) {
-  const valid = values.filter((v) => typeof v === 'number' && Number.isFinite(v)).sort((a, b) => a - b);
-  if (!valid.length) return null;
-  const mid = Math.floor(valid.length / 2);
-  return valid.length % 2 ? valid[mid] : (valid[mid - 1] + valid[mid]) / 2;
-}
-
-function smoothCeilings(values) {
-  const mapped = values.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 5000));
-  return mapped.map((v, i) => {
-    const window = [mapped[i - 1], mapped[i], mapped[i + 1]].filter((x) => typeof x === 'number');
-    if (window.length < 2) return v >= 4900 ? null : v;
-    window.sort((a, b) => a - b);
-    const med = window[Math.floor(window.length / 2)];
-    return med >= 4900 ? null : med;
-  });
-}
-
-function hourlyAt(hourly, key, time, index) {
-  const values = hourly?.[key];
-  if (!Array.isArray(values)) return null;
-  if (values.length === hourly.time.length && hourly.time[index] === time) return values[index];
-  const found = hourly.time.indexOf(time);
-  return found >= 0 ? values[found] : null;
-}
-
-function circularMeanDeg(entries) {
-  let sx = 0;
-  let sy = 0;
-  let total = 0;
-  for (const entry of entries) {
-    const weight = entry.weight > 0 ? entry.weight : 1;
-    const rad = (entry.dir * Math.PI) / 180;
-    sx += Math.cos(rad) * weight;
-    sy += Math.sin(rad) * weight;
-    total += weight;
-  }
-  if (!total) return null;
-  return (Math.atan2(sy, sx) * 180 / Math.PI + 360) % 360;
-}
-
-function modeWeatherCode(codes) {
-  if (!codes.length) return null;
-  const severe = codes.filter((code) => [95, 96, 99].includes(code));
-  if (severe.length >= 2) return Math.max(...severe);
-  const rest = codes.filter((code) => ![95, 96, 99].includes(code));
-  const pool = rest.length ? rest : severe;
-  const counts = new Map();
-  for (const code of pool) counts.set(code, (counts.get(code) || 0) + 1);
-  let best = null;
-  for (const [code, count] of counts) {
-    if (!best || count > best.count || (count === best.count && code > best.code)) best = { code, count };
-  }
-  return best ? best.code : null;
-}
-
-function buildConsensusForecast(forecasts) {
-  const sources = CONSENSUS_MODEL_KEYS
-    .map((key) => forecasts?.[key]?.hourly)
-    .filter((hourly) => hourly && Array.isArray(hourly.time));
-  if (sources.length < CONSENSUS_MIN_MODELS) return null;
-
-  const base = sources[0];
-  const times = base.time.slice();
-  const hourly = { time: times };
-  const numericKeys = HOURLY.filter((key) => key !== 'wind_direction_10m' && key !== 'weather_code');
-
-  for (const key of numericKeys) {
-    hourly[key] = times.map((time, index) => {
-      const values = [];
-      for (const source of sources) {
-        const value = hourlyAt(source, key, time, index);
-        if (typeof value === 'number' && Number.isFinite(value)) values.push(value);
-      }
-      return medianOf(values);
-    });
-  }
-
-  hourly.wind_direction_10m = times.map((time, index) => {
-    const entries = [];
-    for (const source of sources) {
-      const dir = hourlyAt(source, 'wind_direction_10m', time, index);
-      if (typeof dir !== 'number' || !Number.isFinite(dir)) continue;
-      const speed = hourlyAt(source, 'wind_speed_10m', time, index);
-      entries.push({ dir, weight: typeof speed === 'number' && speed > 0 ? speed : 1 });
-    }
-    return circularMeanDeg(entries);
-  });
-
-  hourly.weather_code = times.map((time, index) => {
-    const codes = [];
-    for (const source of sources) {
-      const code = hourlyAt(source, 'weather_code', time, index);
-      if (typeof code === 'number' && Number.isFinite(code)) codes.push(code);
-    }
-    return modeWeatherCode(codes);
-  });
-
-  const fallback = forecasts?.best?.hourly;
-  if (fallback && Array.isArray(fallback.time)) {
-    for (const key of [...numericKeys, 'wind_direction_10m', 'weather_code']) {
-      hourly[key] = hourly[key].map((value, index) => (
-        value == null ? hourlyAt(fallback, key, times[index], index) : value
-      ));
-    }
-  }
-
-  hourly.ceiling = times.map((time, index) => {
-    const values = [];
-    for (const source of sources) {
-      const vis = hourlyAt(source, 'visibility', time, index);
-      const value = estimateCeiling(
-        hourlyAt(source, 'temperature_2m', time, index),
-        hourlyAt(source, 'dew_point_2m', time, index),
-        hourlyAt(source, 'cloud_cover_low', time, index),
-        typeof vis === 'number' ? vis / 1000 : null,
-      );
-      if (typeof value === 'number' && Number.isFinite(value)) values.push(value);
-    }
-    const med = medianOf(values);
-    if (med != null) return med;
-    if (fallback && Array.isArray(fallback.time)) {
-      const vis = hourlyAt(fallback, 'visibility', time, index);
-      return estimateCeiling(
-        hourlyAt(fallback, 'temperature_2m', time, index),
-        hourlyAt(fallback, 'dew_point_2m', time, index),
-        hourlyAt(fallback, 'cloud_cover_low', time, index),
-        typeof vis === 'number' ? vis / 1000 : null,
-      );
-    }
-    return null;
-  });
-
-  return { timezone: base.timezone, hourly };
-}
-
 function buildDigest(data) {
-  const hourly = data.forecast?.consensus?.hourly || data.forecast?.best?.hourly;
-  if (!hourly || !Array.isArray(hourly.time)) throw new Error('缺少逐小时预报');
-
-  const value = (key, index) => (
-    Array.isArray(hourly[key]) && typeof hourly[key][index] === 'number' ? hourly[key][index] : null
-  );
-
-  const byDate = new Map();
-  for (let index = 0; index < hourly.time.length; index += 1) {
-    const time = hourly.time[index];
-    const date = time.slice(0, 10);
-    const hour = Number(time.slice(11, 13));
-    if (hour < AIRSHOW_HOUR_START || hour > AIRSHOW_HOUR_END) continue;
-
-    const temp = value('temperature_2m', index);
-    const dewp = value('dew_point_2m', index);
-    const lowCloud = value('cloud_cover_low', index);
-    const visibility = value('visibility', index);
-    const ceiling = value('ceiling', index) ?? estimateCeiling(temp, dewp, lowCloud, visibility == null ? null : visibility / 1000);
-    const wind = value('wind_speed_10m', index);
-    const gust = value('wind_gusts_10m', index);
-    const direction = value('wind_direction_10m', index);
-
-    byDate.set(date, byDate.get(date) || []);
-    byDate.get(date).push({
-      hour,
-      code: value('weather_code', index),
-      ceiling: round(ceiling),
-      vis: visibility == null ? null : round(visibility / 1000, 1),
-      dir: round(direction),
-      wind: round(wind),
-      gust: round(gust),
-      xw: crosswindKt(direction, wind, gust),
-      precip: round(value('precipitation', index), 1),
-      cloud: round(value('cloud_cover', index)),
-    });
-  }
-
-  for (const rows of byDate.values()) {
-    const smoothed = smoothCeilings(rows.map((row) => row.ceiling));
-    rows.forEach((row, index) => { row.ceiling = smoothed[index]; });
-  }
+  const analyses = analyzeAllModels(data, { viewKey: 'mixed', nowIso: data.generatedAt });
+  const primary = analyses.consensus || analyses.best;
+  if (!primary || !primary.days.size) throw new Error('缺少逐小时预报');
 
   const lines = [];
-  lines.push(`站点：${data.site.name}（${data.site.icao}），跑道 ${data.site.runway}，跑道方位约 047°/227°。`);
+  lines.push(`站点：${data.site.name}（${data.site.icao}），跑道 ${data.site.runway}，跑道方位约 047°/227°（观展区在西北侧，东南来风 055°–220° 属向观众侧风）。`);
   lines.push(`预报窗口：${data.window.start} 至 ${data.window.end}（Asia/Shanghai）；数据生成时间 ${data.generatedAt}。`);
-  lines.push('单位约定：云底 m（按温度露点差估算）；能见度 km；风速/阵风 km/h；侧风 kt；降水 mm/h；云量 %。');
-  lines.push('判定口径按科目分级：特技 云底<450m/能见度<5km/阵风>40km/h/侧风>18kt；通场/编队 <300m/<3km/>50km/h/>22kt；非特技 <200m/<2km/>55km/h/>25kt。雷暴均为停飞项。');
-  lines.push('请分科目评估：不要用特技阈值把整日判为不宜；通场、编队和非特技展示可适当放宽。');
+  lines.push('引擎口径：采用去重加权多模式共识（ECMWF 0.30 / UKMO 0.22 / GFS 0.22 / CMA 0.18 / METNO 0.08），结合气压层/修正 LCL 区分 BKN/OVC 有效云底与 SCT 疏云，并按 10 类参演机型气动包线分别评估（直升机不计跑道侧风，固定翼含向观众侧风与湿滑折减）。');
+  if (primary.nowcast?.note) {
+    lines.push(`临近实况校准（0–6h）：${primary.nowcast.note}。`);
+  }
 
   const coverageNotes = [];
   for (const model of MODELS) {
-    const coverage = data.models?.find((item) => item.key === model.key)?.coverage;
+    const meta = data.models?.find((item) => item.key === model.key);
+    const coverage = meta?.coverage;
     if (!coverage) continue;
-    if (coverage.last < data.window.end) coverageNotes.push(`${model.label} 至 ${coverage.last}`);
+    const tierNote = meta?.upperAirTier === 'pressure' ? '含气压层' : (meta?.upperAirTier === 'boundary' ? '含边界层' : '仅地面');
+    if (coverage.last < data.window.end) coverageNotes.push(`${model.label} 至 ${coverage.last}（${tierNote}）`);
   }
   if (coverageNotes.length) {
     lines.push(`模式覆盖提示：${coverageNotes.join('、')}；超出日期不参与结论。`);
@@ -592,8 +375,8 @@ function buildDigest(data) {
 
   lines.push('');
   const tsSlots = [];
-  for (const [date, rows] of byDate) {
-    const slots = rows
+  for (const [date, day] of primary.days) {
+    const slots = day.displayHours
       .filter((row) => [95, 96, 99].includes(row.code))
       .map((row) => pad2(row.hour));
     if (slots.length) tsSlots.push(`- ${date}：${slots.join('、')} 时（${slots.length}h）`);
@@ -602,77 +385,72 @@ function buildDigest(data) {
   lines.push(...(tsSlots.length ? tsSlots : ['- 无']));
 
   lines.push('');
-  lines.push(`核心期 12/07—12/13 给出 ${AIRSHOW_HOUR_START}–${AIRSHOW_HOUR_END} 时（航展时段 ${AIRSHOW_TIME_LABEL}）逐小时 CSV：时间,天气,TS,云底m,能见度km,风向°,风速,阵风,侧风kt,降水mm/h,云量%；其余日期仅给日汇总。`);
+  lines.push(`核心期 12/07—12/13 给出逐小时 CSV：时间,天气,TS,有效云底m(型),能见度km,风向°,风速,阵风(ΔG),侧风kt,低空切变kt,降水mm/h,云量%；以及当日 10 类参演机型精准预案评估。`);
 
-  for (const [date, rows] of byDate) {
+  for (const [date, day] of primary.days) {
     lines.push('');
-    lines.push(`[${date}]`);
+    lines.push(`[${date}] 全日程加权适配分 ${day.score}（${day.risk.suit} · ${SHOW_LEVELS[day.overall.level]?.label || '—'}）`);
     if (date >= AIRSHOW_START && date <= AIRSHOW_END) {
-      for (const row of rows) {
+      for (const h of day.displayHours) {
+        const ceilStr = h.ceilingM != null
+          ? `${Math.round(h.ceilingM)}(${h.ceilingType})`
+          : (h.scatteredBaseM != null ? `SCT${Math.round(h.scatteredBaseM)}` : '—');
+        const gustStr = h.gust != null
+          ? `${Math.round(h.gust)}${h.gustSpread != null ? `(+${Math.round(h.gustSpread)})` : ''}`
+          : '—';
+        const xwStr = h.cw?.xwGustKt != null
+          ? `${Math.round(h.cw.xwGustKt)}${h.onCrowdWind ? '↗观' : ''}`
+          : '—';
         lines.push([
-          pad2(row.hour),
-          WX_TEXT[row.code] || '—',
-          [95, 96, 99].includes(row.code) ? 1 : 0,
-          row.ceiling ?? '—',
-          row.vis ?? '—',
-          row.dir ?? '—',
-          row.wind ?? '—',
-          row.gust ?? '—',
-          row.xw ?? '—',
-          row.precip ?? '—',
-          row.cloud ?? '—',
+          pad2(h.hour),
+          WX_TEXT[h.code] || '—',
+          [95, 96, 99].includes(h.code) ? 1 : 0,
+          ceilStr,
+          h.visKm != null ? h.visKm.toFixed(1) : '—',
+          h.windDir != null ? Math.round(h.windDir) : '—',
+          h.wind != null ? Math.round(h.wind) : '—',
+          gustStr,
+          xwStr,
+          h.shearLowKt != null ? Math.round(h.shearLowKt) : '—',
+          h.precip != null ? h.precip.toFixed(1) : '0.0',
+          h.cloud != null ? Math.round(h.cloud) : '—',
         ].join(','));
+      }
+
+      if (day.activeModelIds?.length) {
+        const modelLines = day.activeModelIds.map((id) => {
+          const s = day.modelSummaries[id];
+          if (!s || s.level == null) return `${id} 无数据`;
+          const lvWord = SHOW_LEVELS[s.level]?.word || '—';
+          const reasonText = s.reasons?.length ? `（主因：${s.reasons.join('、')}）` : '';
+          return `${s.model.short} ${lvWord}/${s.score}分[${s.planLabel}]${reasonText}`;
+        });
+        lines.push(`分机型预案：${modelLines.join('；')}。`);
       }
     }
 
-    const summary = summarizeRows(rows);
-    lines.push(`日汇总：最低云底 ${summary.baseMin ?? '—'}m；最低能见度 ${summary.visMin ?? '—'}km；最大阵风 ${summary.gustMax ?? '—'}km/h；最大侧风 ${summary.xwMax ?? '—'}kt；平均云量 ${summary.cloudMean ?? '—'}%；降水合计 ${summary.precipSum ?? '—'}mm；雷暴 ${summary.tsHours}h。`);
+    lines.push(`日汇总：最低有效云底 ${day.baseMin != null ? `${Math.round(day.baseMin)}m` : '无低云底'}；最低能见度 ${day.visMin != null ? `${day.visMin.toFixed(1)}km` : '—'}；最大阵风 ${day.gustMax != null ? `${Math.round(day.gustMax)}km/h` : '—'}；最大侧风 ${day.xwMax != null ? `${Math.round(day.xwMax)}kt` : '—'}；低空切变峰值 ${day.shearMax != null ? `${Math.round(day.shearMax)}kt` : '—'}；平均云量 ${day.cloudMean ?? '—'}%；降水合计 ${day.precipSum ?? 0}mm；雷暴 ${day.tsHours}h。`);
 
     const spread = [];
-    for (const key of ['ecmwf', 'gfs', 'metno', 'ukmo', 'cma']) {
+    for (const key of CONSENSUS_MODEL_KEYS) {
       const model = MODELS.find((item) => item.key === key);
       const label = model?.label || key.toUpperCase();
-      const other = data.forecast?.[key]?.hourly;
-      if (!other || !Array.isArray(other.time)) continue;
-      const otherRows = [];
-      for (let index = 0; index < other.time.length; index += 1) {
-        if (other.time[index].slice(0, 10) !== date) continue;
-        const hour = Number(other.time[index].slice(11, 13));
-        if (hour < AIRSHOW_HOUR_START || hour > AIRSHOW_HOUR_END) continue;
-        const visibility = Array.isArray(other.visibility) ? other.visibility[index] : null;
-        const gust = Array.isArray(other.wind_gusts_10m) ? other.wind_gusts_10m[index] : null;
-        const cloud = Array.isArray(other.cloud_cover) ? other.cloud_cover[index] : null;
-        const temp = Array.isArray(other.temperature_2m) ? other.temperature_2m[index] : null;
-        const dewp = Array.isArray(other.dew_point_2m) ? other.dew_point_2m[index] : null;
-        const lowCloud = Array.isArray(other.cloud_cover_low) ? other.cloud_cover_low[index] : null;
-        const ceiling = estimateCeiling(temp, dewp, lowCloud, typeof visibility === 'number' ? visibility / 1000 : null);
-        otherRows.push({
-          vis: typeof visibility === 'number' ? visibility / 1000 : null,
-          gust: typeof gust === 'number' ? gust : null,
-          cloud: typeof cloud === 'number' ? cloud : null,
-          ceiling: round(ceiling),
-        });
-      }
-      if (!otherRows.length) {
+      const otherDay = analyses[key]?.days.get(date);
+      if (!otherDay) {
         spread.push(`${label} 无数据`);
         continue;
       }
-      const otherSummary = summarizeRows(otherRows);
-      const gustDelta = otherSummary.gustMax != null && summary.gustMax != null
-        ? round(otherSummary.gustMax - summary.gustMax) : null;
-      const visDelta = otherSummary.visMin != null && summary.visMin != null
-        ? round(otherSummary.visMin - summary.visMin, 1) : null;
-      const cloudDelta = otherSummary.cloudMean != null && summary.cloudMean != null
-        ? round(otherSummary.cloudMean - summary.cloudMean) : null;
-      const baseDelta = otherSummary.baseMin != null && summary.baseMin != null
-        ? round(otherSummary.baseMin - summary.baseMin) : null;
-      spread.push(`${label} 阵风 ${gustDelta == null ? '—' : `${gustDelta > 0 ? '+' : ''}${gustDelta}`}km/h、能见度 ${visDelta == null ? '—' : `${visDelta > 0 ? '+' : ''}${visDelta}`}km、云量 ${cloudDelta == null ? '—' : `${cloudDelta > 0 ? '+' : ''}${cloudDelta}%`}、云底 ${baseDelta == null ? '—' : `${baseDelta > 0 ? '+' : ''}${baseDelta}m`}`);
+      const gustDelta = otherDay.gustMax != null && day.gustMax != null ? round(otherDay.gustMax - day.gustMax) : null;
+      const visDelta = otherDay.visMin != null && day.visMin != null ? round(otherDay.visMin - day.visMin, 1) : null;
+      const baseDelta = otherDay.baseMin != null && day.baseMin != null ? round(otherDay.baseMin - day.baseMin) : null;
+      const scoreDelta = otherDay.score != null && day.score != null ? round(otherDay.score - day.score) : null;
+      spread.push(`${label} 评分${scoreDelta == null ? '—' : `${scoreDelta > 0 ? '+' : ''}${scoreDelta}`}、阵风${gustDelta == null ? '—' : `${gustDelta > 0 ? '+' : ''}${gustDelta}`}、能见度${visDelta == null ? '—' : `${visDelta > 0 ? '+' : ''}${visDelta}`}km、云底${baseDelta == null ? '—' : `${baseDelta > 0 ? '+' : ''}${baseDelta}`}m`);
     }
-    if (spread.length) lines.push(`模式分歧（相对共识）：${spread.join('；')}。`);
+    if (spread.length) lines.push(`模式分歧（相对加权共识）：${spread.join('；')}。`);
   }
 
   lines.push('');
-  lines.push('周边机场实况/预报（仅作区域参考，金湾本场不公开 METAR/TAF）：');
+  lines.push('周边机场实况/预报（VMMC 澳门距金湾约 23km，已用于 0–6h 临近偏差校准）：');
   const metars = Array.isArray(data.aviation?.metar) ? data.aviation.metar : [];
   const tafs = Array.isArray(data.aviation?.taf) ? data.aviation.taf : [];
   for (const metar of metars) {
@@ -690,7 +468,7 @@ function buildDigest(data) {
     .sort(([a], [b]) => a.localeCompare(b));
   if (sevenEntries.length) {
     lines.push('');
-    lines.push('7Timer 参考（3 小时分辨率；仅云量/风/降水/天气，不含能见度与云底；权重低于国家级模式）：');
+    lines.push('7Timer 参考（3 小时分辨率；权重低于国家级模式）：');
     for (const [date, day] of sevenEntries) {
       lines.push(`${date}：平均云量 ${day.cloudMean ?? '—'}%；最大风 ${day.windMax ?? '—'}km/h；3h 降水合计 ${day.precipSum ?? '—'}mm；天气 ${day.weather || '—'}。`);
     }
@@ -812,14 +590,12 @@ function buildBrief(data, ai, options = {}) {
 }
 
 const AI_SYSTEM = [
-  '你是资深航空气象分析员，负责为珠海航展飞行表演保障做中文研判。',
-  '只能使用用户提供的数值预报与机场实况/预报，不得编造数据、机场、时刻或结论。',
-  '你会收到共识（五 模式中位数）、ECMWF、GFS、MET Norway、UKMO、CMA 以及 7Timer 的多源数据；注意各源覆盖范围、分辨率不同，7Timer 仅作参考。',
-  '页面顶部的最高风险日由前端多模式共识规则计算；你的 summary/days 只做解读，不要另立「最差日」或改变日期排序。若你不同意规则结论，写入 uncertainty，不要改写结论。',
-  '航展含特技、通场/编队、非特技展示，敏感度不同：特技最严，通场/编队次之，非特技最宽；不要用单一特技阈值一刀切，应分科目说明限制程度。雷暴仍为停飞项。',
-  '雷暴只能依据数据中的“雷暴清单”和逐时 TS=1 判断；清单外的日期禁止写雷暴、雷雨或对流停飞，也不得把某日雷暴挪到另一日。',
-  '明确区分“模式预报”和“实况”；对 12 月 7—13 日航展核心期给出可执行建议。',
-  '结论中说明哪些源一致、哪些分歧、哪些时段证据不足；分歧大或时效远时主动降低置信度。',
+  '你是资深航空气象分析员，负责为第十六届珠海航展飞行表演保障做中文研判。',
+  '只能使用用户提供的多模式加权共识、气压层/低空切变数据、10 类参演机型预案结果及周边实况 METAR/TAF，不得编造数据、机场、时刻或结论。',
+  '系统已按各机型真实气动特性完成精细评估：勇士(Su-35S重型双发，重垂直云底与高空切变)、八一(歼-10C 7机密集编队，重能见度/云底/阵风差)、骑士(L-15E 7机轻中型高教，对阵风与侧风最敏感且彩烟易散)、空军单机与海军舰载战机(抗侧风强)、直升机编队(不受跑道05/23侧风限，重全向风/低空切变/海雾低能见度)、AG600(高大船体侧风敏感)、C909(民航级抗风强)、新舟60(涡桨抗风弱于C909)。',
+  '页面顶部的最有利/最高风险日由共享规则引擎按当日真实日程加权计算；你的 summary/days 只做专业解读，不要另立「最差日」或改写规则排序。若有不同判断写入 uncertainty。',
+  '雷暴只能依据数据中的“雷暴清单”和逐时 TS=1 判断；清单外日期禁止写雷暴或对流停飞，也不得跨日挪用。',
+  '明确区分“模式预报”和“VMMC/VHHH/ZGSZ 实况/TAF”；点出哪些机型可全套、哪些需降级水平方案、哪些明显受限。',
   '只输出一个 JSON 对象，不要 Markdown、代码块或额外说明。',
 ].join('\n');
 
@@ -829,16 +605,14 @@ function buildPrompt(digest) {
     '',
     '请基于以上数据输出 JSON，字段如下：',
     '{',
-    '  "summary": "3-4 句总体结论，点出最有利时段与主要风险时段及主因；不要给单一「最差日」排名",',
+    '  "summary": "3-4 句总体结论，点出最有利时段、主要风险时段与主因（云底/能见度/向观众侧风/阵风差/切变），并概括表演队与直升机/大中型机的差异；不要给单一「最差日」排名",',
     '  "confidence": "高|中|低",',
-    '  "days": [{"date":"YYYY-MM-DD","level":"适宜|基本适宜|受限|明显受限|不宜","text":"1-2 句，含关键数值和对飞行表演的影响"}],',
-    '  "riskWindows": [{"date":"YYYY-MM-DD","start":14,"end":18,"reason":"主要风险与机理"}],',
-    '  "advice": ["3-5 条按优先级排序的运行建议"],',
-    '  "uncertainty": "一句话说明主要不确定性"',
+    '  "days": [{"date":"YYYY-MM-DD","level":"适宜|基本适宜|受限|明显受限|不宜","text":"1-2 句，含关键数值并具体说明三大表演队（勇士/八一/骑士）是否需降级水平方案，以及直升机、AG600/C909/新舟60的受影响差异"}],',
+    '  "riskWindows": [{"date":"YYYY-MM-DD","start":11,"end":15,"reason":"主要风险、气象机理与受影响最大的机型"}],',
+    '  "advice": ["3-5 条按优先级排序的针对性运行与观展建议"],',
+    '  "uncertainty": "一句话说明主要模式分歧与不确定性"',
     '}',
-    'summary 和 days 要体现多源一致性：指出主要分歧源与覆盖不足的日期；不要把 7Timer 与国家级模式等同。日期级的最高风险日以页面规则引擎为准，不要自行改选。',
-    'days 的 text 要分别说明特技、通场/编队、非特技受到的影响；只有雷暴、强对流或多项同时超限时才用“不宜”。',
-    'days 的 level 按最宽松可实施科目定级（优先非特技/通场），不要用特技口径把整日定为明显受限或不宜；特技限制写在 text 中。',
+    'summary 和 days 必须与上方「分机型预案」和「模式分歧」完全一致；日期级排序以规则引擎为准。',
     '所有字符串内不要使用英文双引号，改用中文引号「」；不要在 JSON 前后输出任何说明。',
     '写雷暴时必须与“雷暴清单”的日期和时段完全一致。',
     'days 只覆盖 2026-12-07 至 2026-12-13；riskWindows 最多 6 条；数值使用公制。',
@@ -1019,7 +793,7 @@ async function buildData() {
 
   if (!forecasts.best) throw new Error('核心预报源不可用');
 
-  const consensus = buildConsensusForecast(forecasts);
+  const consensus = buildWeightedConsensus(forecasts);
 
   const [metar, taf, sevenTimer] = await Promise.all([
     fetchMetar().catch((error) => {
@@ -1036,13 +810,15 @@ async function buildData() {
     }),
   ]);
 
-  return {
-    generatedAt: new Date().toISOString(),
+  const generatedAt = new Date().toISOString();
+  const payload = {
+    generatedAt,
     window: { start, end: WINDOW_END },
     site: SITE,
     models: MODELS.map(({ key, label }) => ({
       key,
       label,
+      upperAirTier: forecasts[key]?.upperAirTier || null,
       coverage: forecasts[key] ? modelCoverage(forecasts[key]) : null,
     })),
     forecast: { ...forecasts, consensus },
@@ -1050,11 +826,20 @@ async function buildData() {
     sevenTimer,
     warnings,
     sources: [
-      { label: 'Open-Meteo 多模式数值预报（ECMWF / GFS / MET Norway / UKMO / CMA）', type: 'api', ref: 'https://api.open-meteo.com' },
-      { label: 'AviationWeather.gov METAR/TAF', type: 'api', ref: 'https://aviationweather.gov' },
+      { label: 'Open-Meteo 多模式数值预报（ECMWF / GFS / UKMO / CMA / MET Norway，含低空风与气压层）', type: 'api', ref: 'https://api.open-meteo.com' },
+      { label: 'AviationWeather.gov METAR/TAF（含 VMMC/VHHH/ZGSZ 临近校准）', type: 'api', ref: 'https://aviationweather.gov' },
       { label: '7Timer! 第三方参考预报', type: 'api', ref: 'https://www.7timer.info' },
     ],
   };
+
+  try {
+    const analyzed = analyzeAllModels(payload, { viewKey: 'mixed', nowIso: generatedAt });
+    payload.nowcast = analyzed.consensus?.nowcast || analyzed.best?.nowcast || null;
+  } catch {
+    payload.nowcast = null;
+  }
+
+  return payload;
 }
 
 let cache = { at: 0, data: null, stale: false };
