@@ -10,13 +10,18 @@ const DETAIL_HOUR_START = 6;
 const DETAIL_HOUR_END = 18;
 
 const MODELS = [
-  { key: 'best', label: '综合' },
+  { key: 'consensus', label: '共识' },
+  { key: 'best', label: '混合' },
   { key: 'ecmwf', label: 'ECMWF' },
   { key: 'gfs', label: 'GFS' },
   { key: 'metno', label: 'MET Norway' },
   { key: 'ukmo', label: 'UKMO' },
   { key: 'cma', label: 'CMA' },
 ];
+const CONSENSUS_MODELS = ['ecmwf', 'gfs', 'metno', 'ukmo', 'cma'];
+const CONSENSUS_MIN_MODELS = 3;
+const CONSENSUS_LOW_CLOUD_PERCENTILE = 0.75;
+const WORST_MARGIN = 5;
 
 const RISK_LOW = { key: 'low', label: '低', suit: '适宜' };
 const RISK_FAIR = { key: 'fair', label: '较低', suit: '基本适宜' };
@@ -254,7 +259,7 @@ const STATE = {
   ai: null,
   aiLoading: false,
   aiError: null,
-  model: 'best',
+  model: 'consensus',
   profile: 'mixed',
   selectedDate: null,
   scheduleDate: null,
@@ -345,6 +350,23 @@ function dateRange(start, end) {
 function mean(values) {
   if (!values.length) return 0;
   return values.reduce((a, b) => a + b, 0) / values.length;
+}
+
+function median(values) {
+  const sorted = values.filter((value) => typeof value === 'number' && Number.isFinite(value)).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function percentile(values, fraction) {
+  const sorted = values.filter((value) => typeof value === 'number' && Number.isFinite(value)).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const position = (sorted.length - 1) * fraction;
+  const lower = Math.floor(position);
+  const upper = Math.ceil(position);
+  if (lower === upper) return sorted[lower];
+  return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower);
 }
 
 function wxText(code) {
@@ -520,6 +542,119 @@ function cellClass(kind, value, profileKey = STATE.profile) {
 }
 
 /* ---------- analysis ---------- */
+
+const CONSENSUS_VARIABLES = [
+  'temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation',
+  'cloud_cover', 'cloud_cover_low', 'visibility', 'wind_speed_10m',
+  'wind_gusts_10m', 'cape',
+];
+
+function hourlyValueAt(hourly, key, time, index) {
+  const values = hourly?.[key];
+  if (!Array.isArray(values)) return null;
+  if (values.length === hourly.time.length && hourly.time[index] === time) return values[index];
+  const found = hourly.time.indexOf(time);
+  return found >= 0 ? values[found] : null;
+}
+
+function circularMean(entries) {
+  let sx = 0;
+  let sy = 0;
+  let total = 0;
+  for (const entry of entries) {
+    const weight = entry.weight > 0 ? entry.weight : 1;
+    const rad = (entry.dir * Math.PI) / 180;
+    sx += Math.cos(rad) * weight;
+    sy += Math.sin(rad) * weight;
+    total += weight;
+  }
+  if (!total) return null;
+  return (Math.atan2(sy, sx) * 180 / Math.PI + 360) % 360;
+}
+
+function weatherSeverity(code) {
+  if ([95, 96, 99].includes(code)) return 4;
+  if ([80, 81, 82].includes(code)) return 3;
+  if ([45, 48].includes(code)) return 2;
+  if ([65, 67, 75, 86].includes(code)) return 1.5;
+  if (code >= 51) return 1;
+  return 0;
+}
+
+function modeWeatherCode(codes) {
+  if (!codes.length) return null;
+  const severe = codes.filter((code) => [95, 96, 99].includes(code));
+  if (severe.length >= 2) {
+    return severe.sort((a, b) => weatherSeverity(b) - weatherSeverity(a))[0];
+  }
+  const rest = codes.filter((code) => ![95, 96, 99].includes(code));
+  if (!rest.length) return severe[0] ?? null;
+  const counts = new Map();
+  for (const code of rest) counts.set(code, (counts.get(code) || 0) + 1);
+  let best = null;
+  for (const [code, count] of counts) {
+    if (!best || count > best.count || (count === best.count && weatherSeverity(code) > weatherSeverity(best.code))) {
+      best = { code, count };
+    }
+  }
+  return best.code;
+}
+
+function buildConsensusForecast(forecasts) {
+  const sources = CONSENSUS_MODELS
+    .map((key) => forecasts?.[key]?.hourly)
+    .filter((hourly) => hourly && Array.isArray(hourly.time));
+  if (sources.length < CONSENSUS_MIN_MODELS) return null;
+
+  const base = sources[0];
+  const times = base.time.slice();
+  const hourly = { time: times };
+
+  for (const key of CONSENSUS_VARIABLES) {
+    hourly[key] = times.map((time, index) => {
+      const values = [];
+      for (const source of sources) {
+        const value = hourlyValueAt(source, key, time, index);
+        if (typeof value === 'number' && Number.isFinite(value)) values.push(value);
+      }
+      if (!values.length) return null;
+      return key === 'cloud_cover_low'
+        ? percentile(values, CONSENSUS_LOW_CLOUD_PERCENTILE)
+        : median(values);
+    });
+  }
+
+  hourly.wind_direction_10m = times.map((time, index) => {
+    const entries = [];
+    for (const source of sources) {
+      const dir = hourlyValueAt(source, 'wind_direction_10m', time, index);
+      if (typeof dir !== 'number' || !Number.isFinite(dir)) continue;
+      const speed = hourlyValueAt(source, 'wind_speed_10m', time, index);
+      entries.push({ dir, weight: typeof speed === 'number' && speed > 0 ? speed : 1 });
+    }
+    return circularMean(entries);
+  });
+
+  hourly.weather_code = times.map((time, index) => {
+    const codes = [];
+    for (const source of sources) {
+      const code = hourlyValueAt(source, 'weather_code', time, index);
+      if (typeof code === 'number' && Number.isFinite(code)) codes.push(code);
+    }
+    return modeWeatherCode(codes);
+  });
+
+  const fallback = forecasts?.best?.hourly;
+  if (fallback && Array.isArray(fallback.time)) {
+    for (const key of [...CONSENSUS_VARIABLES, 'wind_direction_10m', 'weather_code']) {
+      hourly[key] = hourly[key].map((value, index) => (
+        value == null ? hourlyValueAt(fallback, key, times[index], index) : value
+      ));
+    }
+  }
+
+  return { timezone: base.timezone, hourly };
+}
 
 function analyzeModel(forecast, profileKey = STATE.profile) {
   const hourly = forecast?.hourly;
@@ -928,18 +1063,36 @@ function renderVerdict() {
     return;
   }
 
-  const sorted = [...coreDays].sort((a, b) => b.score - a.score);
+  const sorted = [...coreDays].sort((a, b) => (b.score - a.score) || a.date.localeCompare(b.date));
   const best = sorted[0];
   const worst = sorted[sorted.length - 1];
+  const runnerUp = sorted.length > 1 ? sorted[sorted.length - 2] : null;
+  const gap = runnerUp ? runnerUp.score - worst.score : null;
+  const close = runnerUp && gap <= WORST_MARGIN ? runnerUp : null;
   const today = analysis.days.get(shanghaiNow().date);
+  const isConsensus = STATE.model === 'consensus';
+  const stats = isConsensus ? consensusStats(worst.date) : null;
+  const closePair = close ? [worst, close].sort((a, b) => a.date.localeCompare(b.date)) : null;
+  const riskPairText = closePair ? closePair.map((day) => monthDay(day.date)).join(' / ') : monthDay(worst.date);
+  const closeNote = close
+    ? `；${monthDay(close.date)}（${weekday(close.date)}）${close.score} 分，分差 ${gap} 分，建议并列关注`
+    : '';
+  const consensusNote = stats && stats.spread != null
+    ? `多模式共识 ${stats.count}/${stats.total}，分歧 ${stats.spread} 分，置信度${stats.confidence}。`
+    : '';
+  const worstNote = close
+    ? `${dominantText(worst.dominant)}为主 · 分差 ${gap} 分${stats ? ` · 共识 ${stats.count}/${stats.total}` : ''}`
+    : `${dominantText(worst.dominant)}为主 · 适配分 ${worst.score}${stats ? ` · 共识 ${stats.count}/${stats.total} · 分歧 ${stats.spread} 分` : ''}`;
+  const worstValue = close ? riskPairText : `${monthDay(worst.date)} ${weekday(worst.date)}`;
 
   el.innerHTML = `
-    <div class="eyebrow">航展核心期研判 · 12 月 7—13 日 · ${esc(PROFILES[STATE.profile].label)}标准</div>
-    <h2>${monthDay(best.date)} 相对最有利，${monthDay(worst.date)} 风险最高</h2>
-    <p>评估口径：${esc(PROFILES[STATE.profile].note)}。${monthDay(best.date)}（${weekday(best.date)}）条件相对最好，适配分 ${best.score}；${monthDay(worst.date)}（${weekday(worst.date)}）受${dominantText(worst.dominant)}影响，适配分 ${worst.score}。${['high', 'severe'].includes(worst.risk.key) ? '高风险时段建议提前准备顺延或缩减方案。' : '整体可按计划安排，临近再跟踪短时变化。'}</p>
+    <div class="eyebrow">航展核心期研判 · 12 月 7—13 日 · ${esc(PROFILES[STATE.profile].label)}标准${isConsensus ? ' · 多模式共识' : ''}</div>
+    <h2>${monthDay(best.date)} 相对最有利，${riskPairText} 风险最高${close ? '（接近）' : ''}</h2>
+    <p>评估口径：${esc(PROFILES[STATE.profile].note)}。${monthDay(best.date)}（${weekday(best.date)}）条件相对最好，适配分 ${best.score}；${monthDay(worst.date)}（${weekday(worst.date)}）受${dominantText(worst.dominant)}影响，适配分 ${worst.score}${closeNote}。${consensusNote}${['high', 'severe'].includes(worst.risk.key) ? '高风险时段建议提前准备顺延或缩减方案。' : '整体可按计划安排，临近再跟踪短时变化。'}</p>
     <div class="verdict-chips">
       <span class="badge rk-${best.risk.key}">最有利 · ${monthDay(best.date)}</span>
-      <span class="badge rk-${worst.risk.key}">最高风险 · ${monthDay(worst.date)}</span>
+      <span class="badge rk-${worst.risk.key}">最高风险 · ${riskPairText}</span>
+      ${stats && stats.spread != null ? `<span class="badge rk-na">共识 ${stats.count}/${stats.total} · 分歧 ${stats.spread} 分 · ${stats.confidence}置信度</span>` : ''}
       <span class="badge rk-na">${today ? `今日 · ${today.risk.label}风险` : '今日不在窗口内'}</span>
     </div>
   `;
@@ -947,11 +1100,24 @@ function renderVerdict() {
   if (factsEl) {
     factsEl.innerHTML = `
       ${factCard('最有利窗口', `${monthDay(best.date)} ${weekday(best.date)}`, `${best.risk.suit} · 适配分 ${best.score}`, best.risk.key, 'runway')}
-      ${factCard('最高风险日', `${monthDay(worst.date)} ${weekday(worst.date)}`, `${dominantText(worst.dominant)}为主 · 适配分 ${worst.score}`, worst.risk.key, 'alert')}
+      ${factCard('最高风险日', worstValue, worstNote, worst.risk.key, 'alert')}
       ${factCard('当前状态', today ? `${monthDay(today.date)} ${weekday(today.date)}` : '不在窗口', today ? `${today.risk.label}风险 · ${today.risk.suit}` : '—', today ? today.risk.key : 'na', 'clock')}
       ${factCard('评估标准', PROFILES[STATE.profile].label, PROFILES[STATE.profile].note, 'na', 'gauge')}
     `;
   }
+}
+
+function consensusStats(date) {
+  const scores = [];
+  for (const key of CONSENSUS_MODELS) {
+    const day = STATE.analysis[key]?.days?.get(date);
+    if (day && Number.isFinite(day.score)) scores.push(day.score);
+  }
+  const count = scores.length;
+  if (!count) return { count: 0, total: CONSENSUS_MODELS.length, spread: null, confidence: '低' };
+  const spread = Math.max(...scores) - Math.min(...scores);
+  const confidence = count < 3 ? '低' : spread <= 8 ? '高' : spread <= 18 ? '中' : '低';
+  return { count, total: CONSENSUS_MODELS.length, spread: Math.round(spread), confidence };
 }
 
 function factIcon(kind) {
@@ -1738,7 +1904,7 @@ function renderMultisource() {
     return;
   }
 
-  const models = MODELS.filter((model) => model.key !== 'best' && STATE.analysis[model.key]);
+  const models = MODELS.filter((model) => CONSENSUS_MODELS.includes(model.key) && STATE.analysis[model.key]);
   const coverageByKey = new Map((data.models || []).map((item) => [item.key, item.coverage]));
 
   const head = models.map((model) => {
@@ -1785,7 +1951,7 @@ function renderMultisource() {
       </div>
       <span class="badge rk-na">单元格：最大阵风 km/h / 最低能见度 km / 平均云量 % / 最低云底 m</span>
     </div>
-    <p class="ms-note">取各日 ${AIRSHOW_HOUR_START}–${AIRSHOW_HOUR_END} 时（航展时段 ${AIRSHOW_TIME_LABEL}）；综合为 Open-Meteo best_match。右列「分歧」按各模式阵风、能见度、云量与云底极差评定，分歧越大越应降低置信度。</p>
+    <p class="ms-note">取各日 ${AIRSHOW_HOUR_START}–${AIRSHOW_HOUR_END} 时（航展时段 ${AIRSHOW_TIME_LABEL}）；混合为 Open-Meteo best_match，共识为 5 个显式模式的逐时共识（云量取偏保守分位）。右列「分歧」按各模式阵风、能见度、云量与云底极差评定，分歧越大越应降低置信度。</p>
     <div class="ms-scroll">
       <table class="ms-table">
         <thead><tr><th scope="col">日期</th>${head}<th scope="col">分歧</th></tr></thead>
@@ -2000,7 +2166,7 @@ function renderFooter() {
   el.innerHTML = `
     <div class="src">
       <strong>数据来源</strong>
-      <p>金湾本场：Open-Meteo 多模式数值预报（综合 / ECMWF / GFS / MET Norway / UKMO / CMA），覆盖 ${esc(data.window.start)} 至 ${esc(data.window.end)}。</p>
+      <p>金湾本场：Open-Meteo 多模式数值预报（共识 / 混合 / ECMWF / GFS / MET Norway / UKMO / CMA），覆盖 ${esc(data.window.start)} 至 ${esc(data.window.end)}。</p>
       <p>区域航空实况与预报：AviationWeather.gov（METAR / TAF，澳门 VMMC、香港 VHHH、深圳 ZGSZ）；7Timer! 作为第三方参考。</p>
       <p>各模式覆盖面不同（CMA、UKMO 时效较短），超出覆盖日期不参与结论；多源一致性见上方核对表。</p>
       <p>珠海关场 ZGSD 不公开 METAR/TAF；本场云底由温度露点差估算，仅供观展与保障参考，不作为飞行依据。</p>
@@ -2238,11 +2404,16 @@ function pickDefaultDate(data, dates) {
 
 function buildAnalyses() {
   STATE.analysis = {};
+  const consensus = buildConsensusForecast(STATE.data?.forecast);
+  if (consensus) STATE.analysis.consensus = analyzeModel(consensus, STATE.profile);
   for (const model of MODELS) {
+    if (model.key === 'consensus') continue;
     const forecast = STATE.data?.forecast?.[model.key];
     if (forecast) STATE.analysis[model.key] = analyzeModel(forecast, STATE.profile);
   }
-  if (!STATE.analysis[STATE.model]) STATE.model = 'best';
+  if (!STATE.analysis[STATE.model]) {
+    STATE.model = STATE.analysis.consensus ? 'consensus' : 'best';
+  }
 }
 
 const SLOT_OFFSET_MS = 15 * 1000;

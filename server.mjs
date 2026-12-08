@@ -51,7 +51,7 @@ const SITE = {
 };
 
 const MODELS = [
-  { key: 'best', label: '综合', id: 'best_match' },
+  { key: 'best', label: '混合', id: 'best_match' },
   { key: 'ecmwf', label: 'ECMWF', id: 'ecmwf_ifs025' },
   { key: 'gfs', label: 'GFS', id: 'gfs_seamless' },
   { key: 'metno', label: 'MET Norway', id: 'metno_seamless' },
@@ -517,7 +517,7 @@ function buildDigest(data) {
         ? round(otherSummary.baseMin - summary.baseMin) : null;
       spread.push(`${label} 阵风 ${gustDelta == null ? '—' : `${gustDelta > 0 ? '+' : ''}${gustDelta}`}km/h、能见度 ${visDelta == null ? '—' : `${visDelta > 0 ? '+' : ''}${visDelta}`}km、云量 ${cloudDelta == null ? '—' : `${cloudDelta > 0 ? '+' : ''}${cloudDelta}%`}、云底 ${baseDelta == null ? '—' : `${baseDelta > 0 ? '+' : ''}${baseDelta}m`}`);
     }
-    if (spread.length) lines.push(`模式分歧（相对综合）：${spread.join('；')}。`);
+    if (spread.length) lines.push(`模式分歧（相对混合）：${spread.join('；')}。`);
   }
 
   lines.push('');
@@ -663,7 +663,8 @@ function buildBrief(data, ai, options = {}) {
 const AI_SYSTEM = [
   '你是资深航空气象分析员，负责为珠海航展飞行表演保障做中文研判。',
   '只能使用用户提供的数值预报与机场实况/预报，不得编造数据、机场、时刻或结论。',
-  '你会收到综合、ECMWF、GFS、MET Norway、UKMO、CMA 以及 7Timer 的多源数据；注意各源覆盖范围、分辨率不同，7Timer 仅作参考。',
+  '你会收到混合（best_match）、ECMWF、GFS、MET Norway、UKMO、CMA 以及 7Timer 的多源数据；注意各源覆盖范围、分辨率不同，7Timer 仅作参考。',
+  '页面顶部的最高风险日由前端多模式共识规则计算；你的 summary/days 只做解读，不要另立「最差日」或改变日期排序。若你不同意规则结论，写入 uncertainty，不要改写结论。',
   '航展含特技、通场/编队、非特技展示，敏感度不同：特技最严，通场/编队次之，非特技最宽；不要用单一特技阈值一刀切，应分科目说明限制程度。雷暴仍为停飞项。',
   '雷暴只能依据数据中的“雷暴清单”和逐时 TS=1 判断；清单外的日期禁止写雷暴、雷雨或对流停飞，也不得把某日雷暴挪到另一日。',
   '明确区分“模式预报”和“实况”；对 12 月 7—13 日航展核心期给出可执行建议。',
@@ -677,14 +678,14 @@ function buildPrompt(digest) {
     '',
     '请基于以上数据输出 JSON，字段如下：',
     '{',
-    '  "summary": "3-4 句总体结论，点出最有利与最高风险时段及主因",',
+    '  "summary": "3-4 句总体结论，点出最有利时段与主要风险时段及主因；不要给单一「最差日」排名",',
     '  "confidence": "高|中|低",',
     '  "days": [{"date":"YYYY-MM-DD","level":"适宜|基本适宜|受限|明显受限|不宜","text":"1-2 句，含关键数值和对飞行表演的影响"}],',
     '  "riskWindows": [{"date":"YYYY-MM-DD","start":14,"end":18,"reason":"主要风险与机理"}],',
     '  "advice": ["3-5 条按优先级排序的运行建议"],',
     '  "uncertainty": "一句话说明主要不确定性"',
     '}',
-    'summary 和 days 要体现多源一致性：指出主要分歧源与覆盖不足的日期；不要把 7Timer 与国家级模式等同。',
+    'summary 和 days 要体现多源一致性：指出主要分歧源与覆盖不足的日期；不要把 7Timer 与国家级模式等同。日期级的最高风险日以页面规则引擎为准，不要自行改选。',
     'days 的 text 要分别说明特技、通场/编队、非特技受到的影响；只有雷暴、强对流或多项同时超限时才用“不宜”。',
     'days 的 level 按最宽松可实施科目定级（优先非特技/通场），不要用特技口径把整日定为明显受限或不宜；特技限制写在 text 中。',
     '所有字符串内不要使用英文双引号，改用中文引号「」；不要在 JSON 前后输出任何说明。',
@@ -748,7 +749,7 @@ async function callAI(digest) {
         },
         body: JSON.stringify({
           model: AI_MODEL,
-          temperature: 0.2,
+          temperature: 0.1,
           max_tokens: 16000,
           response_format: { type: 'json_object' },
           messages: [
