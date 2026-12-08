@@ -158,15 +158,18 @@ test('parseHourlySeries: aligns Open-Meteo past-1h precip/gust and preserves 1h 
 });
 
 test('computeWindMetrics: identifies SE on-crowd wind and non-zero gust crosswind swing', () => {
-  const se = computeWindMetrics({ wind: 24, gust: 40, windDir: 137 });
+  const se = computeWindMetrics({ wind: 28, gust: 44, windDir: 137 });
   assert.equal(se.onCrowdWind, true);
-  assert.ok(se.xwGustKt > 20);
+  assert.ok(se.xwGustKt >= 18, `Expected effective xw >= 18kt for 28G44 SE wind, got ${se.xwGustKt}`);
 
-  const nw = computeWindMetrics({ wind: 24, gust: 40, windDir: 317 });
+  const gentle = computeWindMetrics({ wind: 17, gust: 37, windDir: 172 });
+  assert.ok(gentle.xwGustKt <= 14, `Gentle 17km/h breeze with NWP 37km/h gust should NOT fabricate >14kt crosswind, got ${gentle.xwGustKt}`);
+
+  const nw = computeWindMetrics({ wind: 28, gust: 44, windDir: 317 });
   assert.equal(nw.onCrowdWind, false);
 
   const aligned = computeWindMetrics({ wind: 25, gust: 42, windDir: 47 });
-  assert.ok(aligned.xwGustKt > 3, 'Gust wind-direction swing should produce conservative non-zero crosswind');
+  assert.ok(aligned.xwGustKt > 1.5, 'Gust wind-direction swing should produce conservative non-zero crosswind');
 });
 
 test('buildWeightedConsensus: down-weights metno and enforces gust >= wind & dewp <= temp', () => {
@@ -428,6 +431,58 @@ test('Scenario H (1h Thunderstorm Spike & Schedule-Weighted Day Score): no optim
   const tsItem = day.itemEvals.find((e) => e.item.start === '12:00');
   assert.equal(tsItem.level, 3, 'Item overlapping 12:00 thunderstorm must be level 3 (cancel)');
   assert.ok(day.score < 55, `Schedule-weighted mixed day score must reflect severe impact (<55), got ${day.score}`);
+});
+
+test('Ground-Truth Replay: Dec 7 (overcast 800m BKN + light wind) vs Dec 8 morning (brighter 40% sky + 320m convective shower base)', () => {
+  // Dec 7: overcast high/mid deck (99% total cloud, 20% low cloud), 925hPa saturated (~800m), 17km/h breeze gusting 39 in afternoon
+  const dec7 = makeDayForecast('2026-12-07', (h) => ({
+    weather_code: 51,
+    precipitation: 0.2,
+    temperature_2m: 27.5,
+    dew_point_2m: 23.8, // LCL ~462m
+    cloud_cover: 99,
+    cloud_cover_low: 20,
+    cloud_cover_mid: 40,
+    relative_humidity_975hPa: 94,
+    relative_humidity_950hPa: 91,
+    relative_humidity_925hPa: 95, // BKN deck ~760-800m
+    geopotential_height_925hPa: 790,
+    visibility: 15000,
+    wind_speed_10m: 17,
+    wind_gusts_10m: h >= 14 ? 39.5 : 35,
+    wind_direction_10m: 172,
+    cape: 1450,
+  }));
+  // Dec 8: brighter sky (42% total cloud, 12% low cloud), but morning 11-12h convective showers (code 80, 0.9mm) with low LCL (~290m)
+  const dec8 = makeDayForecast('2026-12-08', (h) => ({
+    weather_code: h <= 12 ? 80 : 1,
+    precipitation: h <= 13 ? 0.9 : 0.1,
+    temperature_2m: h <= 12 ? 26.0 : 28.5,
+    dew_point_2m: 23.7, // morning LCL ~288m, afternoon LCL ~600m
+    cloud_cover: 42,
+    cloud_cover_low: 12,
+    cloud_cover_mid: 20,
+    visibility: 16000,
+    wind_speed_10m: 14,
+    wind_gusts_10m: 31,
+    wind_direction_10m: 180,
+    cape: 1100,
+  }));
+
+  const day7 = evaluateDayComprehensive('2026-12-07', buildAnalyzedHours(dec7), 'mixed');
+  const day8 = evaluateDayComprehensive('2026-12-08', buildAnalyzedHours(dec8), 'mixed');
+
+  assert.ok(day7.score > day8.score, `Dec 7 (${day7.score}) should outscore Dec 8 (${day8.score})`);
+  const knights7 = day7.itemEvals.find((e) => e.modelId === 'trainer_jet_team');
+  const bayi7 = day7.itemEvals.find((e) => e.modelId === 'fighter_jet_team');
+  assert.ok(bayi7.level <= 1, `Dec 7 Bayi should be flyable (<=1), got ${bayi7.level}`);
+  assert.ok(knights7.level >= 2, `Dec 7 Knights (afternoon gust peak) should be restricted (>=2), got ${knights7.level}`);
+
+  const morning8 = day8.itemEvals.filter((e) => e.item.startMin < 12 * 60 + 30);
+  const restrictedMorning8 = morning8.filter((e) => e.level >= 2).length;
+  assert.ok(restrictedMorning8 >= Math.ceil(morning8.length * 0.7), `Dec 8 morning should flag heavy cancellations, got ${restrictedMorning8}/${morning8.length}`);
+  const afternoon8C909 = day8.itemEvals.find((e) => e.modelId === 'regional_jet');
+  assert.equal(afternoon8C909.level, 0, 'Dec 8 afternoon C909 should recover to green');
 });
 
 test('analyzeAllModels: produces consensus with multi-model agreement on schedule items', () => {

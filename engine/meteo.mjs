@@ -128,7 +128,10 @@ export function deriveCeiling(row) {
   }
 
   // Scan pressure levels for BKN/OVC saturation base
+  // In warm/humid South China marine boundary layers, 975 hPa (~300m) often reaches >93% RH with only FEW scud;
+  // only accept 975 hPa as a solid ceiling if lowCloud >= 60% or surface LCL <= 350m.
   let plBase = null;
+  let plMidLowBase = null;
   let plSamples = 0;
   let prev = null;
   for (const level of PRESSURE_LEVELS) {
@@ -137,40 +140,73 @@ export function deriveCeiling(row) {
     plSamples += 1;
     const alt = num(row[level.ghKey]) ?? hypsometricAlt(level.hpa, pressureMsl) ?? level.stdAlt;
     if (rh >= level.rhCrit) {
+      let crossing = Math.round(alt);
       if (prev && prev.rh < prev.rhCrit && rh > prev.rh) {
         const ratio = (level.rhCrit - prev.rh) / (rh - prev.rh);
-        plBase = Math.round(prev.alt + (alt - prev.alt) * clamp(ratio, 0, 1));
-      } else {
-        plBase = Math.round(alt);
+        crossing = Math.round(prev.alt + (alt - prev.alt) * clamp(ratio, 0, 1));
       }
-      break;
+      if (level.hpa >= 975) {
+        if ((lowCloud != null && lowCloud >= 60) || (lcl != null && lcl <= 350)) {
+          if (plBase == null) plBase = crossing;
+        }
+      } else if (plBase == null) {
+        plBase = crossing;
+      }
+      if (level.hpa <= 925 && plMidLowBase == null) {
+        plMidLowBase = crossing;
+      }
     }
     prev = { alt, rh, rhCrit: level.rhCrit };
   }
 
-  // Low-cloud BKN / OVC (>= 50% coverage) OR active precipitation under overcast (>=85% total cloud)
-  const precipOvercast = code >= 51 && totalCloud != null && totalCloud >= 85 && (lowCloud == null || lowCloud >= 30);
-  if ((lowCloud != null && lowCloud >= 50) || precipOvercast) {
-    const effCover = Math.max(lowCloud ?? 0, precipOvercast ? totalCloud : 0);
+  // 1. Sub-grid convective / active shower cloud base ("天开阳但云底极低" — e.g., Dec 8 morning!)
+  // Global NWP models report low grid-scale cloud_cover_low (5-20%) during convective showers,
+  // yet active cumulus/shower bases sit right at LCL (often 100-380m in humid coastal air).
+  const precip = num(row.precip) ?? 0;
+  const showers = num(row.showers) ?? 0;
+  const isConvectiveShower = [80, 81, 82, 95, 96, 99].includes(code) || showers >= 0.25;
+  const isMeasurableRain = [53, 55, 61, 63, 65, 66, 67].includes(code) && precip >= 0.5;
+  if ((isConvectiveShower || isMeasurableRain) && lcl != null) {
+    const convBase = clamp(
+      pblHeight != null && pblHeight >= 100 && pblHeight < lcl + 120
+        ? Math.round(lcl * 0.7 + pblHeight * 0.3)
+        : lcl,
+      80,
+      1600,
+    );
+    const hasSignificantCloud = (totalCloud == null || totalCloud >= 25) || precip >= 0.7 || isConvectiveShower;
+    if (hasSignificantCloud) {
+      return {
+        ceilingM: convBase,
+        scatteredBaseM: convBase,
+        ceilingType: isConvectiveShower ? 'CU/CB' : 'BKN',
+        ceilingSource: 'convective-lcl',
+        lcl,
+      };
+    }
+  }
+
+  // 2. Low-cloud BKN / OVC (>= 50% coverage) => genuine stratiform aviation ceiling
+  if (lowCloud != null && lowCloud >= 50) {
     let ceilingM = null;
     let source = 'lcl-bkn';
 
     if (plBase != null) {
       source = 'pressure-level';
-      if (lcl != null && lcl < plBase && effCover >= 65 && (visKm == null || visKm < 12)) {
+      if (lcl != null && lcl < plBase && lowCloud >= 65 && (visKm == null || visKm < 12)) {
         ceilingM = Math.round(plBase * 0.65 + lcl * 0.35);
       } else {
         ceilingM = plBase;
       }
     } else if (lcl != null) {
-      if (pblHeight != null && pblHeight >= 120 && pblHeight < lcl && effCover >= 65) {
+      if (pblHeight != null && pblHeight >= 120 && pblHeight < lcl && lowCloud >= 65) {
         ceilingM = Math.round(lcl * 0.55 + pblHeight * 0.45);
         source = 'lcl-pbl';
       } else {
         ceilingM = lcl;
       }
     } else {
-      ceilingM = effCover >= 85 ? 450 : 750;
+      ceilingM = lowCloud >= 85 ? 450 : 750;
       source = 'cloud-fallback';
     }
 
@@ -183,8 +219,20 @@ export function deriveCeiling(row) {
     return {
       ceilingM,
       scatteredBaseM: ceilingM,
-      ceilingType: effCover >= 85 ? 'OVC' : 'BKN',
+      ceilingType: lowCloud >= 85 ? 'OVC' : 'BKN',
       ceilingSource: source,
+      lcl,
+    };
+  }
+
+  // 3. Overcast total sky (>= 85%) with light trace drizzle but lowCloud < 50% (e.g., Dec 7 mid-low BKN025-040 = 750-1200m!)
+  if (totalCloud != null && totalCloud >= 85 && (code >= 51 || (lowCloud != null && lowCloud >= 20))) {
+    const deckBase = plMidLowBase ?? (lcl != null ? clamp(Math.round(Math.max(lcl, 680)), 650, 1400) : 900);
+    return {
+      ceilingM: clamp(deckBase, 450, 2400),
+      scatteredBaseM: lcl != null && lowCloud != null && lowCloud >= 20 ? clamp(lcl, 180, deckBase) : null,
+      ceilingType: 'BKN',
+      ceilingSource: plMidLowBase != null ? 'pressure-stratiform' : 'overcast-deck',
       lcl,
     };
   }
@@ -267,14 +315,16 @@ export function computeWindMetrics(row, runwayHeading = RUNWAY_HEADING) {
     runway = d1 <= d2 ? '05' : '23';
     const heading = runway === '05' ? rwyA : rwyB;
     const rawAngle = angleDiff(windDir, heading);
-    const swing = (gust ?? 0) >= 8 ? Math.min(18, 6 + (gustSpread ?? 0) * 0.55) : 0;
+    // Standard aviation crosswind uses mean wind + ~half gust factor (prevents NWP 1h peak gust from tripling gentle breezes)
+    const swing = (wind ?? 0) >= 10 ? Math.min(12, 4 + Math.max(0, (gustSpread ?? 0) - 8) * 0.35) : 0;
     const effAngle = Math.min(90, rawAngle + swing);
 
     if (wind != null) {
       xwSustainedKt = round((wind * Math.abs(Math.sin((rawAngle * Math.PI) / 180))) / 1.852, 1);
     }
     if (gust != null) {
-      xwGustKt = round((gust * Math.abs(Math.sin((effAngle * Math.PI) / 180))) / 1.852, 1);
+      const effWindForXw = wind != null ? wind + 0.45 * Math.max(0, gust - wind) : gust;
+      xwGustKt = round((effWindForXw * Math.abs(Math.sin((effAngle * Math.PI) / 180))) / 1.852, 1);
     }
     // Zhuhai Jinwan crowd line lies NW of RWY 05/23 -> SE winds (055°–220°) push aircraft toward crowd line
     const normDir = ((windDir % 360) + 360) % 360;
@@ -464,6 +514,7 @@ export function parseHourlySeries(forecast) {
     const next = raw[idx + 1];
     const nextIsAdjacent = next && isNextHour(row.time, next.time);
     const alignedPrecip = nextIsAdjacent ? next.rawPrecip : row.rawPrecip;
+    const alignedShowers = nextIsAdjacent ? next.showers : row.showers;
     const prevPrecip = row.rawPrecip;
     const alignedGustRaw = nextIsAdjacent && next.rawGust != null ? next.rawGust : row.rawGust;
     const alignedGust = alignedGustRaw != null && row.wind != null
@@ -476,6 +527,7 @@ export function parseHourlySeries(forecast) {
     const enriched = {
       ...row,
       precip: round(alignedPrecip, 2) ?? 0,
+      showers: round(alignedShowers, 2) ?? 0,
       prevPrecip: round(prevPrecip, 2) ?? 0,
       gust: alignedGust != null ? round(alignedGust, 1) : null,
       visKm: fog.visKm,
@@ -682,8 +734,9 @@ export function extractShowWindowMetrics(dayHours, startMin, endMin) {
       }
     }
     if (hour.ceilingType === 'OVC') ceilingType = 'OVC';
-    else if (hour.ceilingType === 'BKN' && ceilingType !== 'OVC') ceilingType = 'BKN';
-    else if (hour.ceilingType === 'SCT' && !['OVC', 'BKN'].includes(ceilingType)) ceilingType = 'SCT';
+    else if (hour.ceilingType === 'CU/CB' && ceilingType !== 'OVC') ceilingType = 'CU/CB';
+    else if (hour.ceilingType === 'BKN' && !['OVC', 'CU/CB'].includes(ceilingType)) ceilingType = 'BKN';
+    else if (hour.ceilingType === 'SCT' && !['OVC', 'CU/CB', 'BKN'].includes(ceilingType)) ceilingType = 'SCT';
     else if (hour.ceilingType === 'BKN-MID' && ceilingType === 'CLR') ceilingType = 'BKN-MID';
   }
 

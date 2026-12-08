@@ -810,10 +810,10 @@ function renderSide(day, nowcast) {
     <div class="legend-block">
       <h4>各机型核心气动阈值速查</h4>
       <ul class="thresholds">
-        <li><span>勇士(Su-35S)</span><b>全套云底≥1500m · 水平≥450m · 侧风≤22kt</b></li>
-        <li><span>八一(歼-10C)</span><b>全套云底≥1200m · 能见≥7.5km · 侧风≤19kt</b></li>
+        <li><span>勇士(Su-35S)</span><b>全套云底≥1500m · 水平≥500m · 侧风≤22kt</b></li>
+        <li><span>八一(歼-10C)</span><b>全套云底≥1200m · 水平≥450m · 侧风≤19kt</b></li>
         <li><span>骑士(L-15E)</span><b>阵风≤35 · 侧风≤15kt(极敏感) · 彩烟易散</b></li>
-        <li><span>空军/海军单机</span><b>云底≥1000m · 能见≥5.5km · 舰载侧风≤24kt</b></li>
+        <li><span>空军/海军单机</span><b>全套≥1000m · 通场≥400m · 舰载侧风≤24kt</b></li>
         <li><span>直升机编队</span><b>无跑道侧风限 · 阵风差≤21 · 80m切变≤14kt</b></li>
         <li><span>AG600/新舟/C909</span><b>侧风 AG600≤18 · 新舟≤20 · C909≤26kt</b></li>
       </ul>

@@ -74,7 +74,7 @@ export const AIRCRAFT_MODELS = {
       precip: { ideal: 0.2, limit: 1.2, abort: 4.0 },
     },
     flatEnvelope: {
-      ceiling: { ideal: 650, limit: 450, abort: 280 },
+      ceiling: { ideal: 700, limit: 500, abort: 320 },
       vis: { ideal: 6.5, limit: 5.0, abort: 3.0 },
       gust: { ideal: 38, limit: 48, abort: 58 },
       crosswind: { ideal: 16, limit: 22, abort: 28 },
@@ -83,7 +83,7 @@ export const AIRCRAFT_MODELS = {
       highWind: { ideal: 36, limit: 46, abort: 60 },
       precip: { ideal: 0.3, limit: 1.8, abort: 4.5 },
     },
-    thresholdSummary: '全套云底≥1500m(水平≥450m) · 能见≥7.5km(水平≥5km) · 阵风≤44 · 侧风≤22kt · 重视高空切变',
+    thresholdSummary: '全套云底≥1500m(水平≥500m) · 能见≥7.5km(水平≥5km) · 阵风≤44 · 侧风≤22kt · 重视高空切变',
   },
 
   fighter_jet_team: {
@@ -112,7 +112,7 @@ export const AIRCRAFT_MODELS = {
       precip: { ideal: 0.2, limit: 1.0, abort: 3.5 },
     },
     flatEnvelope: {
-      ceiling: { ideal: 550, limit: 400, abort: 250 },
+      ceiling: { ideal: 620, limit: 450, abort: 280 },
       vis: { ideal: 6.5, limit: 5.0, abort: 3.0 },
       gust: { ideal: 34, limit: 44, abort: 54 },
       crosswind: { ideal: 14, limit: 19, abort: 25 },
@@ -121,7 +121,7 @@ export const AIRCRAFT_MODELS = {
       highWind: { ideal: 34, limit: 44, abort: 56 },
       precip: { ideal: 0.3, limit: 1.5, abort: 4.0 },
     },
-    thresholdSummary: '全套云底≥1200m(水平≥400m) · 能见≥7.5km(水平≥5km) · 阵风≤40 · 侧风≤19kt · 阵风差≤24',
+    thresholdSummary: '全套云底≥1200m(水平≥450m) · 能见≥7.5km(水平≥5km) · 阵风≤40 · 侧风≤19kt · 阵风差≤24',
   },
 
   trainer_jet_team: {
@@ -150,7 +150,7 @@ export const AIRCRAFT_MODELS = {
       precip: { ideal: 0.1, limit: 0.9, abort: 3.0 },
     },
     flatEnvelope: {
-      ceiling: { ideal: 520, limit: 380, abort: 240 },
+      ceiling: { ideal: 600, limit: 430, abort: 270 },
       vis: { ideal: 6.0, limit: 4.5, abort: 2.8 },
       gust: { ideal: 29, limit: 38, abort: 48 },
       crosswind: { ideal: 11, limit: 15, abort: 21 },
@@ -159,7 +159,7 @@ export const AIRCRAFT_MODELS = {
       highWind: { ideal: 30, limit: 40, abort: 52 },
       precip: { ideal: 0.2, limit: 1.3, abort: 3.5 },
     },
-    thresholdSummary: '全套云底≥1100m(水平≥380m) · 能见≥7km · 阵风≤35 · 侧风≤15kt(极敏感) · 彩烟易散',
+    thresholdSummary: '全套云底≥1100m(水平≥430m) · 能见≥7km · 阵风≤35 · 侧风≤15kt(极敏感) · 彩烟易散',
   },
 
   solo_fighter_af: {
@@ -188,7 +188,7 @@ export const AIRCRAFT_MODELS = {
       precip: { ideal: 0.3, limit: 1.5, abort: 4.5 },
     },
     flatEnvelope: {
-      ceiling: { ideal: 480, limit: 320, abort: 200 },
+      ceiling: { ideal: 550, limit: 400, abort: 240 },
       vis: { ideal: 5.0, limit: 3.5, abort: 2.0 },
       gust: { ideal: 38, limit: 49, abort: 62 },
       crosswind: { ideal: 16, limit: 21, abort: 27 },
@@ -197,7 +197,7 @@ export const AIRCRAFT_MODELS = {
       highWind: { ideal: 36, limit: 48, abort: 62 },
       precip: { ideal: 0.5, limit: 2.5, abort: 5.5 },
     },
-    thresholdSummary: '全套云底≥1000m(通场≥320m) · 能见≥5.5km(通场≥3.5km) · 阵风≤45 · 侧风≤21kt',
+    thresholdSummary: '全套云底≥1000m(通场≥400m) · 能见≥5.5km(通场≥3.5km) · 阵风≤45 · 侧风≤21kt',
   },
 
   naval_fighter: {
@@ -226,7 +226,7 @@ export const AIRCRAFT_MODELS = {
       precip: { ideal: 0.4, limit: 2.0, abort: 5.0 },
     },
     flatEnvelope: {
-      ceiling: { ideal: 480, limit: 320, abort: 200 },
+      ceiling: { ideal: 550, limit: 400, abort: 240 },
       vis: { ideal: 5.0, limit: 3.5, abort: 2.0 },
       gust: { ideal: 44, limit: 56, abort: 68 },
       crosswind: { ideal: 18, limit: 24, abort: 31 },
@@ -235,7 +235,7 @@ export const AIRCRAFT_MODELS = {
       highWind: { ideal: 38, limit: 50, abort: 65 },
       precip: { ideal: 0.6, limit: 3.0, abort: 6.5 },
     },
-    thresholdSummary: '全套云底≥1000m(通场≥320m) · 能见≥5.5km · 阵风≤52 · 侧风≤24kt(舰载抗风强)',
+    thresholdSummary: '全套云底≥1000m(通场≥400m) · 能见≥5.5km · 阵风≤52 · 侧风≤24kt(舰载抗风强)',
   },
 
   naval_mixed_formation: {
@@ -650,12 +650,18 @@ function evaluateEnvelope(metrics, model, envelope, isFullVertical) {
     }
   }
 
-  // 11. Convective potential (CAPE + shower)
-  if (metrics.cape != null && metrics.cape >= 800) {
-    const convStress = metrics.cape >= 1600 && (metrics.precip ?? 0) >= 1.0
-      ? 0.78
-      : (metrics.cape >= 1400 ? 0.45 : 0.25);
-    pushFactor('convection', convStress, `对流有效位能 CAPE ${Math.round(metrics.cape)} J/kg`, `CAPE ${Math.round(metrics.cape)}`);
+  // 11. Convective potential (CAPE): in humid subtropical South China, CAPE alone is only potential energy;
+  // only escalate significantly when paired with active showers/convection trigger!
+  if (metrics.cape != null && metrics.cape >= 1000) {
+    const activeConvection = [80, 81, 82, 95, 96, 99].includes(metrics.code) || (metrics.precip ?? 0) >= 1.0;
+    let convStress = 0;
+    if (metrics.cape >= 1600 && activeConvection) convStress = 0.78;
+    else if (metrics.cape >= 1200 && activeConvection) convStress = 0.48;
+    else if (metrics.cape >= 1800) convStress = 0.35;
+    else if (metrics.cape >= 1300) convStress = 0.16;
+    if (convStress > 0) {
+      pushFactor('convection', convStress, `对流有效位能 CAPE ${Math.round(metrics.cape)} J/kg`, `CAPE ${Math.round(metrics.cape)}`);
+    }
   }
 
   // 12. Regional TAF alert overlay (VMMC/VHHH/ZGSZ) — keep single highest-severity TAF hazard to avoid multi-station double counting
