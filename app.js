@@ -61,13 +61,13 @@ const STATE = {
 /* ---------- Open-Meteo best_match attribution (display only) ---------- */
 
 const ATTRIBUTION_FIELDS = [
-  'temperature_2m',
-  'dew_point_2m',
-  'precipitation',
-  'cloud_cover_low',
-  'visibility',
-  'wind_gusts_10m',
-  'weather_code',
+  { key: 'temperature_2m', scale: 3 },
+  { key: 'dew_point_2m', scale: 3 },
+  { key: 'precipitation', scale: 2 },
+  { key: 'cloud_cover_low', scale: 40 },
+  { key: 'visibility', scale: 5000 },
+  { key: 'wind_gusts_10m', scale: 15 },
+  { key: 'weather_code', exact: true },
 ];
 const ATTRIBUTION_CANDIDATES = ['metno', 'ecmwf', 'ukmo', 'gfs', 'cma'];
 
@@ -84,7 +84,7 @@ function detectBestMatchSource(data, date) {
     const other = data.forecast[key]?.hourly;
     if (!other?.time?.length) continue;
     const idxByTime = new Map(other.time.map((t, i) => [t, i]));
-    let diffSum = 0;
+    let normDiffSum = 0;
     let diffN = 0;
     let equalHours = 0;
     let totalHours = 0;
@@ -93,13 +93,14 @@ function detectBestMatchSource(data, date) {
       if (j == null) continue;
       let anyField = false;
       let allEqual = true;
-      for (const field of ATTRIBUTION_FIELDS) {
-        const a = best[field]?.[i];
-        const b = other[field]?.[j];
+      for (const spec of ATTRIBUTION_FIELDS) {
+        const a = best[spec.key]?.[i];
+        const b = other[spec.key]?.[j];
         if (typeof a !== 'number' || typeof b !== 'number') continue;
         anyField = true;
         const diff = Math.abs(a - b);
-        diffSum += diff;
+        const norm = spec.exact ? (diff > 1e-9 ? 1 : 0) : Math.min(4, diff / spec.scale);
+        normDiffSum += norm;
         diffN += 1;
         if (diff > 1e-9) allEqual = false;
       }
@@ -109,10 +110,14 @@ function detectBestMatchSource(data, date) {
       }
     }
     if (!diffN) continue;
-    const meanAbs = diffSum / diffN;
-    if (!pick || meanAbs < pick.meanAbs) {
+    const meanNorm = normDiffSum / diffN;
+    const equalRatio = totalHours > 0 ? equalHours / totalHours : 0;
+    const better = !pick
+      || (equalRatio > pick.equalRatio + 0.05)
+      || (Math.abs(equalRatio - pick.equalRatio) <= 0.05 && meanNorm < pick.meanNorm);
+    if (better) {
       const model = MODELS.find((item) => item.key === key);
-      pick = { key, label: model?.label || key, meanAbs, equalHours, totalHours };
+      pick = { key, label: model?.label || key, meanNorm, equalRatio, equalHours, totalHours };
     }
   }
   return pick;
@@ -130,7 +135,7 @@ function buildBestMatchSources(data) {
 }
 
 function noteDate() {
-  return STATE.scheduleDate || STATE.selectedDate || shanghaiNow().date;
+  return STATE.selectedDate || STATE.scheduleDate || shanghaiNow().date;
 }
 
 function currentBestSource(date) {
@@ -172,6 +177,10 @@ function renderModelNote() {
     text = `当前查看 ${label} 单模式；${monthDay(date)} 自动选模最接近 ${sourceLabel}${exact}。`;
   }
   el.textContent = text;
+  const bestBtn = $('#modelSwitch [data-model="best"]');
+  if (bestBtn) {
+    bestBtn.title = `Open-Meteo best_match 自动选模，${monthDay(date)} 最接近 ${sourceLabel}`;
+  }
 }
 
 const $ = (selector) => document.querySelector(selector);

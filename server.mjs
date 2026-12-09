@@ -17,6 +17,7 @@ import {
 } from './engine/meteo.mjs';
 import { CONSENSUS_MODEL_KEYS, buildWeightedConsensus } from './engine/consensus.mjs';
 import { SHOW_LEVELS, analyzeAllModels } from './engine/aircraft-models.mjs';
+import { buildBroadcastPayload } from './engine/broadcast.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -1139,6 +1140,39 @@ const server = http.createServer(async (req, res) => {
   } catch {
     res.writeHead(400);
     res.end('Bad request');
+    return;
+  }
+
+  if (url.pathname === '/api/broadcast') {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET, OPTIONS',
+        'access-control-allow-headers': 'content-type',
+        'access-control-max-age': '86400',
+      });
+      res.end();
+      return;
+    }
+    if (req.method !== 'GET') {
+      res.setHeader('access-control-allow-origin', '*');
+      sendJson(res, 405, { error: 'method_not_allowed', message: '仅支持 GET。' });
+      return;
+    }
+    try {
+      const data = await currentData(url.searchParams.get('force') === '1');
+      const dateSpec = url.searchParams.get('date') || 'today';
+      const payload = buildBroadcastPayload(data, { dateSpec, nowIso: data.generatedAt });
+      if ((url.searchParams.get('format') || '').toLowerCase() === 'text') {
+        sendText(res, 200, payload.text);
+      } else {
+        res.setHeader('access-control-allow-origin', '*');
+        sendJson(res, 200, payload);
+      }
+    } catch (error) {
+      res.setHeader('access-control-allow-origin', '*');
+      sendJson(res, 502, { error: 'broadcast_unavailable', message: String(error.message || error) });
+    }
     return;
   }
 

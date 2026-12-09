@@ -664,18 +664,21 @@ function evaluateEnvelope(metrics, model, envelope, isFullVertical) {
     }
   }
 
-  // 12. Regional TAF alert overlay (VMMC/VHHH/ZGSZ) — keep single highest-severity TAF hazard to avoid multi-station double counting
+  // 12. Regional TAF alert overlay (distance-weighted: VMMC 23km near-field vs VHHH/ZGSZ 60-65km east downstream)
   let bestTaf = null;
   for (const alert of metrics.tafAlerts || []) {
+    const isNear = alert.station === 'VMMC';
+    const distScale = isNear ? 0.88 : 0.48; // Prevent 60km-east VHHH/ZGSZ downstream rainband from falsely grounding Jinwan
+    const tagPrefix = isNear ? 'VMMC' : '远场';
     let candidate = null;
     if (alert.type === 'ts') {
-      candidate = { stress: 0.62, detail: alert.label, valueText: 'TAF雷暴' };
+      candidate = { stress: round(0.62 * distScale, 2), detail: alert.label, valueText: `${tagPrefix}TAF雷暴` };
     } else if (alert.type === 'heavyRain') {
-      candidate = { stress: 0.48, detail: alert.label, valueText: 'TAF强雨' };
+      candidate = { stress: round(0.48 * distScale, 2), detail: alert.label, valueText: `${tagPrefix}TAF强雨` };
     } else if (alert.type === 'lowCeiling' && envelope.ceiling && alert.ceilingM < envelope.ceiling.limit) {
-      candidate = { stress: 0.46, detail: alert.label, valueText: 'TAF低云' };
+      candidate = { stress: round(0.46 * distScale, 2), detail: alert.label, valueText: `${tagPrefix}TAF低云` };
     } else if (alert.type === 'lowVis' && envelope.vis && alert.visKm < envelope.vis.limit) {
-      candidate = { stress: 0.46, detail: alert.label, valueText: 'TAF低能见' };
+      candidate = { stress: round(0.46 * distScale, 2), detail: alert.label, valueText: `${tagPrefix}TAF低能见` };
     }
     if (candidate && (!bestTaf || candidate.stress > bestTaf.stress)) bestTaf = candidate;
   }

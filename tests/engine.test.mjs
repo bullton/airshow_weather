@@ -552,6 +552,89 @@ test('Ground-Truth Replay: Dec 7 (overcast 800m BKN + light wind) vs Dec 8 morni
   assert.equal(afternoon8C909.level, 0, 'Dec 8 afternoon C909 should recover to green');
 });
 
+test('nowcast: fair-weather FEW005 VFR does NOT fabricate hard BKN ceiling onto clear sky (only blocks upward bias)', () => {
+  const fc = makeDayForecast('2026-12-08', {
+    default: {
+      temperature_2m: 26,
+      dew_point_2m: 20,
+      cloud_cover: 15,
+      cloud_cover_low: 10,
+      visibility: 15000,
+    },
+  });
+  const hours = parseHourlySeries(fc);
+  const summary = applyNowcastCalibration(
+    hours,
+    {
+      metar: [{
+        icaoId: 'VMMC',
+        reportTime: '2026-12-08T04:00:00Z',
+        temp: 26,
+        dewp: 24,
+        wdir: 160,
+        wspd: 8,
+        visib: 10,
+        clouds: [{ cover: 'FEW', base: 500 }, { cover: 'SCT', base: 1800 }],
+        rawOb: 'METAR VMMC 080400Z 16008KT 9999 FEW005 SCT018 26/24 Q1013 NOSIG',
+      }],
+      taf: [],
+    },
+    '2026-12-08T12:00:00+08:00',
+  );
+  assert.equal(summary.ceilingCapM, null, 'Fair-weather FEW005 without CB must not set a hard ceiling cap');
+  const h12 = hours.find((h) => h.hour === 12);
+  assert.equal(h12.ceilingM, null, 'Clear sky must remain without a fabricated BKN ceiling');
+});
+
+test('nowcast: distant single-station VHHH severe TAF does not block VMMC visibility recovery and note reflects applied items only', () => {
+  const fc = makeDayForecast('2026-12-09', {
+    default: { visibility: 4000, wind_gusts_10m: 36, cloud_cover: 10, cloud_cover_low: 5 },
+  });
+  const hours = parseHourlySeries(fc);
+  const summary = applyNowcastCalibration(
+    hours,
+    {
+      metar: [{
+        icaoId: 'VMMC',
+        reportTime: '2026-12-09T04:00:00Z',
+        temp: 22,
+        dewp: 18,
+        wdir: 10,
+        wspd: 10,
+        visib: 6.2, // ~10 km -> +6km positive bias vs 4km forecast
+        clouds: [],
+        rawOb: 'METAR VMMC 090400Z 01010KT 9999 22/18 Q1015 NOSIG',
+      }],
+      taf: [{
+        icaoId: 'VHHH',
+        issueTime: '2026-12-09T02:00:00Z',
+        rawTAF: 'TAF VHHH 090200Z 0903/1003 14010KT 9999 TEMPO 0904/0908 2000 TSRA',
+      }],
+    },
+    '2026-12-09T12:00:00+08:00',
+  );
+  const h12 = hours.find((h) => h.hour === 12);
+  assert.ok(h12.visKm > 6, `Distant VHHH-only TAF must not block VMMC visibility improvement, got ${h12.visKm}`);
+  assert.ok(summary.note.includes('能见度'), 'Applied visibility bias should appear in note');
+});
+
+test('Spatial Gradient Protection: 60km-east VHHH TAF TS does not falsely ground Jinwan, and active TS damps cross-station extrapolation', () => {
+  const cleanMetrics = {
+    ceilingM: 700, scatteredBaseM: 700, ceilingType: 'BKN',
+    visKm: 10, wind: 16, gust: 26, gustSpread: 10, xwGustKt: 8,
+    onCrowdWind: false, shearLowKt: 6, precip: 0.2, wetRunway: false, heavyWetRunway: false,
+    code: 3, cape: 200,
+    tafAlerts: [{ station: 'VHHH', type: 'ts', label: 'VHHH TAF 雷暴(TEMPO)' }],
+  };
+  const withVhhh = evaluateMetricsForModel(cleanMetrics, 'regional_jet');
+  const withVmmc = evaluateMetricsForModel(
+    { ...cleanMetrics, tafAlerts: [{ station: 'VMMC', type: 'ts', label: 'VMMC TAF 雷暴(TEMPO)' }] },
+    'regional_jet',
+  );
+  assert.ok(withVhhh.level <= 1, `Distant 60km VHHH TAF TS alone must not ground C909 (got level ${withVhhh.level})`);
+  assert.ok(withVmmc.riskValue > withVhhh.riskValue, 'Near-field VMMC TAF must outweigh distant 60km VHHH TAF');
+});
+
 test('analyzeAllModels: produces consensus with multi-model agreement on schedule items', () => {
   const ecmwf = makeDayForecast('2026-12-08');
   const gfs = makeDayForecast('2026-12-08');
