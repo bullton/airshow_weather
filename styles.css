@@ -871,6 +871,22 @@ code {
   color: var(--dim);
 }
 
+.model-note {
+  margin: 2px 0 10px;
+}
+
+.model-note::before {
+  content: 'MODE';
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+}
+
 .day {
   position: relative;
   overflow: hidden;

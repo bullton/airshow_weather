@@ -24,7 +24,7 @@ const WORST_MARGIN = 5;
 
 const MODELS = [
   { key: 'consensus', label: '加权共识' },
-  { key: 'best', label: 'Best-match' },
+  { key: 'best', label: '自动选模' },
   { key: 'ecmwf', label: 'ECMWF' },
   { key: 'ukmo', label: 'UKMO' },
   { key: 'gfs', label: 'GFS' },
@@ -55,7 +55,124 @@ const STATE = {
   boardPage: 1,
   boardPages: 1,
   boardTotal: 0,
+  bestSourceByDate: new Map(),
 };
+
+/* ---------- Open-Meteo best_match attribution (display only) ---------- */
+
+const ATTRIBUTION_FIELDS = [
+  'temperature_2m',
+  'dew_point_2m',
+  'precipitation',
+  'cloud_cover_low',
+  'visibility',
+  'wind_gusts_10m',
+  'weather_code',
+];
+const ATTRIBUTION_CANDIDATES = ['metno', 'ecmwf', 'ukmo', 'gfs', 'cma'];
+
+function detectBestMatchSource(data, date) {
+  const best = data?.forecast?.best?.hourly;
+  if (!best?.time?.length) return null;
+  const samples = best.time
+    .map((t, i) => ({ t, i }))
+    .filter((item) => !date || item.t.slice(0, 10) === date);
+  if (!samples.length) return null;
+
+  let pick = null;
+  for (const key of ATTRIBUTION_CANDIDATES) {
+    const other = data.forecast[key]?.hourly;
+    if (!other?.time?.length) continue;
+    const idxByTime = new Map(other.time.map((t, i) => [t, i]));
+    let diffSum = 0;
+    let diffN = 0;
+    let equalHours = 0;
+    let totalHours = 0;
+    for (const { t, i } of samples) {
+      const j = idxByTime.get(t);
+      if (j == null) continue;
+      let anyField = false;
+      let allEqual = true;
+      for (const field of ATTRIBUTION_FIELDS) {
+        const a = best[field]?.[i];
+        const b = other[field]?.[j];
+        if (typeof a !== 'number' || typeof b !== 'number') continue;
+        anyField = true;
+        const diff = Math.abs(a - b);
+        diffSum += diff;
+        diffN += 1;
+        if (diff > 1e-9) allEqual = false;
+      }
+      if (anyField) {
+        totalHours += 1;
+        if (allEqual) equalHours += 1;
+      }
+    }
+    if (!diffN) continue;
+    const meanAbs = diffSum / diffN;
+    if (!pick || meanAbs < pick.meanAbs) {
+      const model = MODELS.find((item) => item.key === key);
+      pick = { key, label: model?.label || key, meanAbs, equalHours, totalHours };
+    }
+  }
+  return pick;
+}
+
+function buildBestMatchSources(data) {
+  const map = new Map();
+  const best = data?.forecast?.best?.hourly;
+  if (!best?.time?.length) return map;
+  for (const date of new Set(best.time.map((t) => t.slice(0, 10)))) {
+    const source = detectBestMatchSource(data, date);
+    if (source) map.set(date, source);
+  }
+  return map;
+}
+
+function noteDate() {
+  return STATE.scheduleDate || STATE.selectedDate || shanghaiNow().date;
+}
+
+function currentBestSource(date) {
+  return STATE.bestSourceByDate?.get(date || noteDate()) || null;
+}
+
+function consensusDayGap(date) {
+  const consensus = STATE.analysis.consensus?.days?.get(date)?.score;
+  const best = STATE.analysis.best?.days?.get(date)?.score;
+  if (!Number.isFinite(consensus) || !Number.isFinite(best)) return null;
+  return { delta: Math.round(best - consensus), consensus, best };
+}
+
+function dayGapText(date) {
+  const gap = consensusDayGap(date);
+  if (!gap) return '';
+  const dir = gap.delta < 0 ? '自动选模更低' : (gap.delta > 0 ? '自动选模更高' : '两者持平');
+  return `日评分差 ${gap.delta > 0 ? '+' : ''}${gap.delta} 分（${dir}）`;
+}
+
+function renderModelNote() {
+  const el = $('#modelNote');
+  if (!el) return;
+  const date = noteDate();
+  const source = currentBestSource(date);
+  const sourceLabel = source?.label || '某个单模式';
+  const exact = source ? `（地面要素 ${source.equalHours}/${source.totalHours} 小时完全一致）` : '';
+  const gap = dayGapText(date);
+  const label = MODELS.find((model) => model.key === STATE.model)?.label || STATE.model;
+
+  let text;
+  if (STATE.model === 'best') {
+    text = `Open-Meteo 自动选模，不是本系统验证出的“最优”。${monthDay(date)} 最接近 ${sourceLabel}${exact}。`
+      + `它与加权共识是“单模式 vs 多模式中位”，差大属正常${gap ? `；目前${gap}` : ''}。`;
+  } else if (STATE.model === 'consensus') {
+    text = `加权共识=五模式中位；${monthDay(date)} 自动选模最接近 ${sourceLabel}${exact}。`
+      + `${gap ? `两者${gap}。` : ''}差大时优先看“模式分歧”，不要只信单模式。`;
+  } else {
+    text = `当前查看 ${label} 单模式；${monthDay(date)} 自动选模最接近 ${sourceLabel}${exact}。`;
+  }
+  el.textContent = text;
+}
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -403,9 +520,16 @@ function renderHeader() {
 
   const modelSwitch = $('#modelSwitch');
   if (modelSwitch) {
+    const source = currentBestSource(noteDate());
     modelSwitch.innerHTML = MODELS
       .filter((model) => STATE.analysis[model.key])
-      .map((model) => `<button type="button" class="chip ${STATE.model === model.key ? 'active' : ''}" data-model="${model.key}" aria-pressed="${STATE.model === model.key}">${model.label}</button>`)
+      .map((model) => {
+        const isBest = model.key === 'best';
+        const title = isBest
+          ? ` title="Open-Meteo best_match 自动选模，${monthDay(noteDate())} 最接近 ${source?.label || '某个单模式'}"`
+          : '';
+        return `<button type="button" class="chip ${STATE.model === model.key ? 'active' : ''}" data-model="${model.key}" aria-pressed="${STATE.model === model.key}"${title}>${model.label}</button>`;
+      })
       .join('');
     modelSwitch.querySelectorAll('[data-model]').forEach((button) => {
       button.addEventListener('click', () => {
@@ -414,6 +538,8 @@ function renderHeader() {
       });
     });
   }
+
+  renderModelNote();
 
   const live = $('#liveText');
   if (live) {
@@ -870,6 +996,17 @@ function renderSchedule() {
   const overallCls = overall.level == null ? 'rk-na' : SHOW_LEVELS[overall.level].cls;
   const overallLabel = overall.level == null ? '暂无数据' : `${SHOW_LEVELS[overall.level].word} · ${SHOW_LEVELS[overall.level].label}`;
   const modelLabel = MODELS.find((m) => m.key === STATE.model)?.label || STATE.model;
+  const bestSource = currentBestSource(sel);
+  const schedModelBits = [STATE.model === 'best' ? '模式 Open-Meteo 自动选模' : `模式 ${modelLabel}`];
+  if (STATE.model === 'best' && bestSource) {
+    schedModelBits.push(`落点 ${bestSource.label}（地面 ${bestSource.equalHours}/${bestSource.totalHours} 一致）`);
+  }
+  if (day?.nowcastApplied) schedModelBits.push('含实况校准');
+  if (STATE.model === 'best') {
+    const gapText = dayGapText(sel);
+    if (gapText) schedModelBits.push(gapText);
+  }
+  const schedModelText = schedModelBits.join(' · ');
 
   const tabs = dates.map((date) => {
     const d = analysis.days.get(date);
@@ -975,7 +1112,7 @@ function renderSchedule() {
         <div class="sched-legend">
           ${SHOW_LEVELS.map((level) => `<span class="badge ${level.cls}">${level.word} · ${level.label}</span>`).join('')}
         </div>
-        <div class="sched-model">模式 ${esc(modelLabel)}${day?.nowcastApplied ? ' · 含实况校准' : ''}</div>
+        <div class="sched-model">${esc(schedModelText)}</div>
       </div>
     </div>
     <div class="sched-cats">${catCards}</div>
@@ -1015,6 +1152,8 @@ function renderSchedule() {
       renderSchedule();
     });
   }
+
+  renderModelNote();
 }
 
 /* ---------- multisource & aviation ---------- */
@@ -1559,6 +1698,7 @@ function buildAnalyses() {
     viewKey: STATE.profile,
     nowIso: STATE.data?.generatedAt || new Date().toISOString(),
   });
+  STATE.bestSourceByDate = buildBestMatchSources(STATE.data);
   if (!STATE.analysis[STATE.model]) {
     STATE.model = STATE.analysis.consensus ? 'consensus' : 'best';
   }

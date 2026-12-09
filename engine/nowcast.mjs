@@ -34,34 +34,45 @@ function parseVisibilityKm(visib, rawOb = '') {
 function parseMetarClouds(clouds = [], rawOb = '') {
   let ceilingM = null;
   let scatteredBaseM = null;
-  const list = Array.isArray(clouds) ? clouds : [];
+  let lowestBaseM = null;
+  let cbBaseM = null;
 
-  for (const layer of list) {
-    const cover = String(layer?.cover || '').toUpperCase();
-    const baseFt = num(layer?.base);
-    if (baseFt == null) continue;
-    const baseM = Math.round(baseFt * 0.3048);
+  const consider = (cover, baseM, isCb) => {
+    if (baseM == null || !Number.isFinite(baseM)) return;
+    if (lowestBaseM == null || baseM < lowestBaseM) lowestBaseM = baseM;
+    if (isCb && (cbBaseM == null || baseM < cbBaseM)) cbBaseM = baseM;
     if (cover === 'BKN' || cover === 'OVC' || cover === 'VV') {
       if (ceilingM == null || baseM < ceilingM) ceilingM = baseM;
     } else if (cover === 'SCT') {
       if (scatteredBaseM == null || baseM < scatteredBaseM) scatteredBaseM = baseM;
     }
+  };
+
+  const list = Array.isArray(clouds) ? clouds : [];
+  for (const layer of list) {
+    const cover = String(layer?.cover || '').toUpperCase();
+    const baseFt = num(layer?.base);
+    if (baseFt == null) continue;
+    const type = String(layer?.type || layer?.cloudType || '').toUpperCase();
+    consider(cover, Math.round(baseFt * 0.3048), /CB|TCU/.test(type));
   }
 
-  if (ceilingM == null && rawOb) {
-    const regex = /\b(BKN|OVC|VV|SCT)(\d{3})\b/g;
+  if (rawOb) {
+    const regex = /\b(FEW|SCT|BKN|OVC|VV)(\d{3})(CB|TCU)?\b/g;
     let m;
     while ((m = regex.exec(rawOb)) !== null) {
       const baseM = Math.round(Number(m[2]) * 100 * 0.3048);
-      if (m[1] === 'SCT') {
-        if (scatteredBaseM == null || baseM < scatteredBaseM) scatteredBaseM = baseM;
-      } else if (ceilingM == null || baseM < ceilingM) {
-        ceilingM = baseM;
-      }
+      consider(m[1], baseM, m[3] === 'CB' || m[3] === 'TCU');
     }
   }
 
-  return { ceilingM, scatteredBaseM };
+  return {
+    ceilingM,
+    scatteredBaseM,
+    lowestCloudBaseM: lowestBaseM,
+    cbBaseM,
+    hasCb: cbBaseM != null,
+  };
 }
 
 export function parseMetar(report) {
@@ -78,7 +89,13 @@ export function parseMetar(report) {
   const windKmh = wspdKt != null ? round(wspdKt * 1.852, 1) : null;
   const gustKmh = wgstKt != null ? round(wgstKt * 1.852, 1) : windKmh;
   const visKm = parseVisibilityKm(report.visib, rawOb);
-  const { ceilingM, scatteredBaseM } = parseMetarClouds(report.clouds, rawOb);
+  const {
+    ceilingM,
+    scatteredBaseM,
+    lowestCloudBaseM,
+    cbBaseM,
+    hasCb,
+  } = parseMetarClouds(report.clouds, rawOb);
 
   const hasTs = /\b[+-]?(?:VC)?TS[A-Z]*\b/.test(rawOb);
   const hasHeavyRain = /\+(?:SH)?RA\b/.test(rawOb);
@@ -97,6 +114,9 @@ export function parseMetar(report) {
     visKm,
     ceilingM,
     scatteredBaseM,
+    lowestCloudBaseM,
+    cbBaseM,
+    hasCb,
     hasTs,
     hasHeavyRain,
     hasRain,
@@ -205,9 +225,13 @@ export function applyNowcastCalibration(hours, aviation, nowIso = new Date().toI
     stations: [],
     obsVisKm: null,
     obsCeilingM: null,
+    obsLowestBaseM: null,
+    obsCbBaseM: null,
+    obsHasCb: false,
     obsGustKmh: null,
     visBiasKm: null,
     ceilingBiasM: null,
+    ceilingCapM: null,
     gustBiasKmh: null,
     tafAlertsCount: 0,
     note: '未触发实况校准',
@@ -256,7 +280,10 @@ export function applyNowcastCalibration(hours, aviation, nowIso = new Date().toI
 
   const obsVisKm = round(weightedMean((m) => m.visKm), 1);
   const obsCeilingM = round(weightedMean((m) => m.ceilingM), 0);
+  const obsLowestBaseM = round(weightedMean((m) => m.lowestCloudBaseM), 0);
+  const obsCbBaseM = round(weightedMean((m) => m.cbBaseM), 0);
   const obsGustKmh = round(weightedMean((m) => m.gustKmh), 1);
+  const obsHasCb = fresh.some((m) => m.hasCb);
   const obsHasTs = fresh.some((m) => m.icaoId === 'VMMC' && m.hasTs);
   const obsHasFog = fresh.some((m) => m.icaoId === 'VMMC' && m.hasFog);
 
@@ -282,9 +309,19 @@ export function applyNowcastCalibration(hours, aviation, nowIso = new Date().toI
     ? round(clamp(obsGustKmh - ref.gust, -15, 22), 1)
     : null;
 
+  // Signals from surrounding airports: any low scud (FEW/SCT) or CB means the
+  // nearby VFR ceiling (e.g. BKN045) must NOT be used to raise ZGSD's ceiling.
+  const lowCloudThreat = obsHasCb || (obsLowestBaseM != null && obsLowestBaseM <= 600);
   let ceilingBiasM = null;
   let injectCeilingM = null;
-  if (obsCeilingM != null && ref.ceilingM != null) {
+  let ceilingCapM = null;
+
+  if (lowCloudThreat) {
+    const anchor = obsHasCb
+      ? Math.max(obsCbBaseM ?? 0, obsLowestBaseM ?? 0)
+      : obsLowestBaseM;
+    if (anchor != null) ceilingCapM = Math.round(anchor + (obsHasCb ? 150 : 250));
+  } else if (obsCeilingM != null && ref.ceilingM != null) {
     ceilingBiasM = Math.round(clamp(obsCeilingM - ref.ceilingM, -800, 600));
   } else if (obsCeilingM != null && obsCeilingM <= 1500 && ref.ceilingM == null) {
     injectCeilingM = obsCeilingM;
@@ -302,17 +339,34 @@ export function applyNowcastCalibration(hours, aviation, nowIso = new Date().toI
     if (weight <= 0.05) continue;
 
     const h = hours[i];
+    const severeTaf = Array.isArray(h.tafAlerts)
+      && h.tafAlerts.some((a) => ['ts', 'heavyRain', 'lowVis'].includes(a.type));
     let changed = false;
 
     if (visBiasKm != null && Math.abs(visBiasKm) >= 0.4 && h.visKm != null) {
-      h.visKm = round(clamp(h.visKm + visBiasKm * weight, 0.5, 25), 1);
-      changed = true;
+      const bias = severeTaf && visBiasKm > 0 ? 0 : visBiasKm;
+      if (bias !== 0) {
+        h.visKm = round(clamp(h.visKm + bias * weight, 0.5, 25), 1);
+        changed = true;
+      }
     }
     if (gustBiasKmh != null && Math.abs(gustBiasKmh) >= 2 && h.gust != null) {
-      h.gust = round(Math.max(h.wind ?? 0, h.gust + gustBiasKmh * weight), 1);
-      changed = true;
+      const bias = severeTaf && gustBiasKmh < 0 ? 0 : gustBiasKmh;
+      if (bias !== 0) {
+        h.gust = round(Math.max(h.wind ?? 0, h.gust + bias * weight), 1);
+        changed = true;
+      }
     }
-    if (ceilingBiasM != null && Math.abs(ceilingBiasM) >= 60 && h.ceilingM != null) {
+    if (ceilingCapM != null) {
+      const cap = Math.round(ceilingCapM + effLead * 40);
+      if (h.ceilingM != null && h.ceilingM > cap) {
+        h.ceilingOverrideM = cap;
+        changed = true;
+      } else if (h.ceilingM == null && leadHours <= 4) {
+        h.ceilingOverrideM = Math.round(ceilingCapM + effLead * 50);
+        changed = true;
+      }
+    } else if (ceilingBiasM != null && Math.abs(ceilingBiasM) >= 60 && h.ceilingM != null) {
       h.ceilingOverrideM = Math.round(clamp(h.ceilingM + ceilingBiasM * weight, 60, 4000));
       changed = true;
     } else if (injectCeilingM != null && leadHours <= 3 && h.ceilingM == null) {
@@ -339,14 +393,19 @@ export function applyNowcastCalibration(hours, aviation, nowIso = new Date().toI
   summary.stations = fresh.map((m) => m.icaoId);
   summary.obsVisKm = obsVisKm;
   summary.obsCeilingM = obsCeilingM;
+  summary.obsLowestBaseM = obsLowestBaseM;
+  summary.obsCbBaseM = obsCbBaseM;
+  summary.obsHasCb = obsHasCb;
   summary.obsGustKmh = obsGustKmh;
   summary.visBiasKm = visBiasKm;
   summary.ceilingBiasM = ceilingBiasM;
+  summary.ceilingCapM = ceilingCapM;
   summary.gustBiasKmh = gustBiasKmh;
 
   const bits = [];
   if (visBiasKm != null && Math.abs(visBiasKm) >= 0.4) bits.push(`能见度 ${visBiasKm > 0 ? '+' : ''}${visBiasKm}km`);
-  if (ceilingBiasM != null && Math.abs(ceilingBiasM) >= 60) bits.push(`云底 ${ceilingBiasM > 0 ? '+' : ''}${ceilingBiasM}m`);
+  if (ceilingCapM != null) bits.push(`低云/CB 封顶 ${ceilingCapM}m，不上调云底`);
+  else if (ceilingBiasM != null && Math.abs(ceilingBiasM) >= 60) bits.push(`云底 ${ceilingBiasM > 0 ? '+' : ''}${ceilingBiasM}m`);
   else if (injectCeilingM != null) bits.push(`实测低云 ${injectCeilingM}m`);
   if (gustBiasKmh != null && Math.abs(gustBiasKmh) >= 2) bits.push(`阵风 ${gustBiasKmh > 0 ? '+' : ''}${gustBiasKmh}km/h`);
 

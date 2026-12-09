@@ -249,6 +249,73 @@ test('nowcast: parses VMMC METAR/TAF and calibrates 0-6h forecast with linear de
   assert.equal(h20.nowcastApplied, false, 'Hours beyond 6h lead must not be altered by METAR bias');
 });
 
+test('nowcast: low FEW/SCT and CB block optimistic ceiling bias', () => {
+  const metar = parseMetar({
+    icaoId: 'VMMC',
+    reportTime: '2026-12-09T04:00:00Z',
+    temp: 17,
+    dewp: 16,
+    wdir: 140,
+    wspd: 12,
+    wgst: 22,
+    visib: 6,
+    clouds: [
+      { cover: 'FEW', base: 400 },
+      { cover: 'SCT', base: 1500, type: 'CB' },
+      { cover: 'BKN', base: 4500 },
+    ],
+    rawOb: 'METAR VMMC 090400Z 14012G22KT 6000 -SHRA FEW004 SCT015CB BKN045 17/16 Q1014',
+  });
+  assert.equal(metar.lowestCloudBaseM, 122);
+  assert.equal(metar.cbBaseM, 457);
+  assert.equal(metar.hasCb, true);
+  assert.equal(metar.ceilingM, 1372);
+
+  // Numerical forecast with a mid-level (~760m) ceiling: a naive +600m bias
+  // would paint a false 1300m+ VFR afternoon.
+  const fc = makeDayForecast('2026-12-09', {
+    default: {
+      temperature_2m: 20,
+      dew_point_2m: 12,
+      cloud_cover: 25,
+      cloud_cover_low: 5,
+      relative_humidity_925hPa: 90,
+      visibility: 20000,
+    },
+  });
+  const hours = parseHourlySeries(fc);
+  const summary = applyNowcastCalibration(
+    hours,
+    {
+      metar: [{
+        icaoId: 'VMMC',
+        reportTime: '2026-12-09T04:00:00Z',
+        temp: 17,
+        dewp: 16,
+        wdir: 140,
+        wspd: 12,
+        wgst: 22,
+        visib: 6,
+        clouds: [
+          { cover: 'FEW', base: 400 },
+          { cover: 'SCT', base: 1500, type: 'CB' },
+          { cover: 'BKN', base: 4500 },
+        ],
+        rawOb: 'METAR VMMC 090400Z 14012G22KT 6000 -SHRA FEW004 SCT015CB BKN045 17/16 Q1014',
+      }],
+      taf: [],
+    },
+    '2026-12-09T12:00:00+08:00',
+  );
+
+  assert.equal(summary.obsHasCb, true);
+  assert.equal(summary.ceilingBiasM, null, 'CB/low scud must never trigger a positive ceiling bias');
+  assert.ok(summary.ceilingCapM != null && summary.ceilingCapM <= 700);
+  const h12 = hours.find((h) => h.hour === 12);
+  assert.ok(h12.ceilingOverrideM != null);
+  assert.ok(h12.ceilingOverrideM <= summary.ceilingCapM + 1, 'Ceiling must be capped, not raised');
+});
+
 /* ==================== 2. Eight Typical Zhuhai Airshow Scenarios ==================== */
 
 test('Scenario A (Clear & Calm): all 10 aircraft models are green / full plan', () => {

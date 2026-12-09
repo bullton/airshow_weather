@@ -60,7 +60,7 @@ const SITE = {
 };
 
 const MODELS = [
-  { key: 'best', label: 'Best-match', id: 'best_match' },
+  { key: 'best', label: '自动选模', id: 'best_match' },
   { key: 'ecmwf', label: 'ECMWF', id: 'ecmwf_ifs025' },
   { key: 'gfs', label: 'GFS', id: 'gfs_seamless' },
   { key: 'metno', label: 'MET Norway', id: 'metno_seamless' },
