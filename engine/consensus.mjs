@@ -8,11 +8,11 @@ import {
 } from './meteo.mjs';
 
 export const CONSENSUS_MODEL_WEIGHTS = {
-  ecmwf: 0.30,
-  ukmo: 0.22,
-  gfs: 0.22,
-  cma: 0.18,
-  metno: 0.08, // MET Norway falls back to ECMWF IFS 0.25° in South China; down-weighted to prevent double-counting
+  ecmwf: 0.24, // ECMWF IFS 9km (0.1°) hourly surface/cloud/vis/precip
+  ukmo: 0.24,  // UK Met Office Unified Model (strong coastal low-cloud & pressure levels)
+  gfs: 0.20,   // NOAA GFS Seamless (complete 975–850hPa & boundary layer)
+  icon: 0.18,  // DWD ICON Seamless (independent European high-res + full pressure levels)
+  cma: 0.14,   // CMA GRAPES Global (regional tuning; 3h stepped)
 };
 
 export const CONSENSUS_MODEL_KEYS = Object.keys(CONSENSUS_MODEL_WEIGHTS);

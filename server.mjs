@@ -62,10 +62,10 @@ const SITE = {
 
 const MODELS = [
   { key: 'best', label: '自动选模', id: 'best_match' },
-  { key: 'ecmwf', label: 'ECMWF', id: 'ecmwf_ifs025' },
-  { key: 'gfs', label: 'GFS', id: 'gfs_seamless' },
-  { key: 'metno', label: 'MET Norway', id: 'metno_seamless' },
+  { key: 'ecmwf', label: 'ECMWF 9km', id: 'ecmwf_ifs' },
   { key: 'ukmo', label: 'UKMO', id: 'ukmo_seamless' },
+  { key: 'gfs', label: 'GFS', id: 'gfs_seamless' },
+  { key: 'icon', label: 'ICON', id: 'icon_seamless' },
   { key: 'cma', label: 'CMA', id: 'cma_grapes_global' },
 ];
 
@@ -357,7 +357,7 @@ function buildDigest(data) {
   const lines = [];
   lines.push(`站点：${data.site.name}（${data.site.icao}），跑道 ${data.site.runway}，跑道方位约 047°/227°（观展区在西北侧，东南来风 055°–220° 属向观众侧风）。`);
   lines.push(`预报窗口：${data.window.start} 至 ${data.window.end}（Asia/Shanghai）；数据生成时间 ${data.generatedAt}。`);
-  lines.push('引擎口径：采用去重加权多模式共识（ECMWF 0.30 / UKMO 0.22 / GFS 0.22 / CMA 0.18 / METNO 0.08），结合气压层/修正 LCL 区分 BKN/OVC 有效云底与 SCT 疏云，并按 10 类参演机型气动包线分别评估（直升机不计跑道侧风，固定翼含向观众侧风与湿滑折减）。');
+  lines.push('引擎口径：采用五家独立模式加权中位数共识（ECMWF 9km 0.24 / UKMO 0.24 / GFS 0.20 / ICON 0.18 / CMA 0.14），结合气压层/修正 LCL 区分 BKN/OVC 有效云底与 SCT 疏云，并按 10 类参演机型气动包线分别评估（直升机不计跑道侧风，固定翼含向观众侧风与湿滑折减）。');
   if (primary.nowcast?.note) {
     lines.push(`临近实况校准（0–6h）：${primary.nowcast.note}。`);
   }
@@ -827,7 +827,7 @@ async function buildData() {
     sevenTimer,
     warnings,
     sources: [
-      { label: 'Open-Meteo 多模式数值预报（ECMWF / GFS / UKMO / CMA / MET Norway，含低空风与气压层）', type: 'api', ref: 'https://api.open-meteo.com' },
+      { label: 'Open-Meteo 五家独立数值预报（ECMWF 9km / UKMO / GFS / ICON / CMA，含低空风与气压层）', type: 'api', ref: 'https://api.open-meteo.com' },
       { label: 'AviationWeather.gov METAR/TAF（含 VMMC/VHHH/ZGSZ 临近校准）', type: 'api', ref: 'https://aviationweather.gov' },
       { label: '7Timer! 第三方参考预报', type: 'api', ref: 'https://www.7timer.info' },
     ],

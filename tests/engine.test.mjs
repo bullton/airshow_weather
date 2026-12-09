@@ -172,20 +172,20 @@ test('computeWindMetrics: identifies SE on-crowd wind and non-zero gust crosswin
   assert.ok(aligned.xwGustKt > 1.5, 'Gust wind-direction swing should produce conservative non-zero crosswind');
 });
 
-test('buildWeightedConsensus: down-weights metno and enforces gust >= wind & dewp <= temp', () => {
+test('buildWeightedConsensus: blends five independent models and enforces gust >= wind & dewp <= temp', () => {
   const ecmwf = makeDayForecast('2026-12-08', { default: { wind_speed_10m: 20, wind_gusts_10m: 30, temperature_2m: 18, dew_point_2m: 16 } });
-  const metno = makeDayForecast('2026-12-08', { default: { wind_speed_10m: 20, wind_gusts_10m: 30, temperature_2m: 18, dew_point_2m: 16 } });
+  const icon = makeDayForecast('2026-12-08', { default: { wind_speed_10m: 34, wind_gusts_10m: 45, temperature_2m: 18, dew_point_2m: 15 } });
   const gfs = makeDayForecast('2026-12-08', { default: { wind_speed_10m: 36, wind_gusts_10m: 28, temperature_2m: 17, dew_point_2m: 19 } }); // intentionally inconsistent gust<wind & td>t
   const ukmo = makeDayForecast('2026-12-08', { default: { wind_speed_10m: 34, wind_gusts_10m: 44, temperature_2m: 18, dew_point_2m: 15 } });
-  const cma = makeDayForecast('2026-12-08', { default: { wind_speed_10m: 35, wind_gusts_10m: 46, temperature_2m: 18, dew_point_2m: 15 } });
+  const cma = makeDayForecast('2026-12-08', { default: { wind_speed_10m: 22, wind_gusts_10m: 32, temperature_2m: 18, dew_point_2m: 15 } });
 
-  const consensus = buildWeightedConsensus({ ecmwf, metno, gfs, ukmo, cma, best: ecmwf });
+  const consensus = buildWeightedConsensus({ ecmwf, icon, gfs, ukmo, cma, best: ecmwf });
   assert.ok(consensus?.hourly);
   for (let i = 0; i < 24; i += 1) {
     assert.ok(consensus.hourly.wind_gusts_10m[i] >= consensus.hourly.wind_speed_10m[i], 'gust must be >= wind');
     assert.ok(consensus.hourly.dew_point_2m[i] <= consensus.hourly.temperature_2m[i], 'dew_point must be <= temp');
   }
-  // Because GFS(0.22)+UKMO(0.22)+CMA(0.18) = 0.62 > ECMWF(0.30)+METNO(0.08)=0.38, weighted median should side with 34-36 km/h!
+  // UKMO(0.24)+GFS(0.20)+ICON(0.18) = 0.62 > ECMWF(0.24)+CMA(0.14)=0.38, so weighted median sides with 34-36 km/h!
   assert.ok(consensus.hourly.wind_speed_10m[12] >= 30, `Expected weighted median >= 30, got ${consensus.hourly.wind_speed_10m[12]}`);
 });
 
@@ -640,10 +640,10 @@ test('analyzeAllModels: produces consensus with multi-model agreement on schedul
   const gfs = makeDayForecast('2026-12-08');
   const ukmo = makeDayForecast('2026-12-08');
   const cma = makeDayForecast('2026-12-08');
-  const metno = makeDayForecast('2026-12-08');
+  const icon = makeDayForecast('2026-12-08');
   const data = {
     generatedAt: '2026-12-08T08:00:00+08:00',
-    forecast: { best: ecmwf, ecmwf, gfs, ukmo, cma, metno },
+    forecast: { best: ecmwf, ecmwf, gfs, ukmo, icon, cma },
     aviation: { metar: [], taf: [] },
   };
   const analyzed = analyzeAllModels(data, { viewKey: 'mixed' });

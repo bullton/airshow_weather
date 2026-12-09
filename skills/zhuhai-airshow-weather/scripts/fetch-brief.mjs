@@ -81,10 +81,10 @@ async function fallbackDirectCompute(opts) {
   const site = { name: '珠海金湾机场', icao: 'ZGSD', lat: 22.006, lon: 113.376, runway: '05/23', runwayHeading: 47 };
   const models = [
     { key: 'best', id: 'best_match' },
-    { key: 'ecmwf', id: 'ecmwf_ifs025' },
-    { key: 'gfs', id: 'gfs_seamless' },
-    { key: 'metno', id: 'metno_seamless' },
+    { key: 'ecmwf', id: 'ecmwf_ifs' },
     { key: 'ukmo', id: 'ukmo_seamless' },
+    { key: 'gfs', id: 'gfs_seamless' },
+    { key: 'icon', id: 'icon_seamless' },
     { key: 'cma', id: 'cma_grapes_global' },
   ];
   const tiers = [meteo.HOURLY_ALL, [...meteo.HOURLY_CORE, ...meteo.HOURLY_BOUNDARY], meteo.HOURLY_CORE];

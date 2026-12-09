@@ -25,11 +25,11 @@ const WORST_MARGIN = 5;
 const MODELS = [
   { key: 'consensus', label: '加权共识' },
   { key: 'best', label: '自动选模' },
-  { key: 'ecmwf', label: 'ECMWF' },
+  { key: 'ecmwf', label: 'ECMWF 9km' },
   { key: 'ukmo', label: 'UKMO' },
   { key: 'gfs', label: 'GFS' },
+  { key: 'icon', label: 'ICON' },
   { key: 'cma', label: 'CMA' },
-  { key: 'metno', label: 'MET Norway' },
 ];
 
 const WD = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -69,7 +69,7 @@ const ATTRIBUTION_FIELDS = [
   { key: 'wind_gusts_10m', scale: 15 },
   { key: 'weather_code', exact: true },
 ];
-const ATTRIBUTION_CANDIDATES = ['metno', 'ecmwf', 'ukmo', 'gfs', 'cma'];
+const ATTRIBUTION_CANDIDATES = ['ecmwf', 'ukmo', 'gfs', 'icon', 'cma'];
 
 function detectBestMatchSource(data, date) {
   const best = data?.forecast?.best?.hourly;
@@ -637,7 +637,7 @@ function renderVerdict() {
   const nowcast = analysis.nowcast;
 
   el.innerHTML = `
-    <div class="eyebrow">航展核心期研判 · 12 月 7—13 日 · ${esc(profile.label)}${isConsensus ? ' · 去重加权共识' : ''}</div>
+    <div class="eyebrow">航展核心期研判 · 12 月 7—13 日 · ${esc(profile.label)}${isConsensus ? ' · 五模式加权共识' : ''}</div>
     <h2>${monthDay(best.date)} 相对最有利，${riskPairText} 风险最高${close ? '（接近）' : ''}</h2>
     <p>评估口径：${esc(profile.note)}。${monthDay(best.date)}（${weekday(best.date)}）条件相对最好，适配分 ${best.score}；${monthDay(worst.date)}（${weekday(worst.date)}）受${dominantText(worst.dominant)}影响，适配分 ${worst.score}${closeNote}。${consensusNote}${['high', 'severe'].includes(worst.risk.key) ? '高风险时段建议提前准备降级水平方案或顺延补飞。' : '整体可按计划推进，临近结合澳门 VMMC 实况微调。'}</p>
     <div class="verdict-chips">
@@ -1259,7 +1259,7 @@ function renderMultisource() {
       </div>
       <span class="badge rk-na">权重：ECMWF 30% · UKMO 22% · GFS 22% · CMA 18% · METNO 8%</span>
     </div>
-    <p class="ms-note">采用去重加权中位数融合（鉴于 MET Norway 在华南退化为 ECMWF，下调权重避免隐式双倍计数），并强制校验阵风 ≥ 持续风、露点 ≤ 气温。各单元格显示当日全日程加权分、阵风、最低能见度、平均云量与 BKN/OVC 有效云底。</p>
+    <p class="ms-note">采用五家独立物理引擎加权中位数融合（ECMWF 9km 0.24 / UKMO 0.24 / GFS 0.20 / ICON 0.18 / CMA 0.14），并强制校验阵风 ≥ 持续风、露点 ≤ 气温。各单元格显示当日全日程加权分、阵风、最低能见度、平均云量与 BKN/OVC 有效云底。</p>
     <div class="ms-scroll">
       <table class="ms-table">
         <thead><tr><th scope="col">日期</th>${head}<th scope="col">分歧</th></tr></thead>
@@ -1476,7 +1476,7 @@ function renderFooter() {
   el.innerHTML = `
     <div class="src">
       <strong>数据与物理建模</strong>
-      <p>金湾本场：Open-Meteo 多模式数值预报（去重加权共识 / ECMWF / UKMO / GFS / CMA / MET Norway，含 80m/120m 低空风与 975–850hPa 气压层湿度/风场），覆盖 ${esc(data.window.start)} 至 ${esc(data.window.end)}。</p>
+      <p>金湾本场：Open-Meteo 五家独立数值预报（加权共识 / ECMWF 9km / UKMO / GFS / ICON / CMA，含 80m/120m 低空风与 975–850hPa 气压层湿度/风场），覆盖 ${esc(data.window.start)} 至 ${esc(data.window.end)}。</p>
       <p>临近校准：融合澳门 VMMC、香港 VHHH、深圳 ZGSZ 实时 METAR/TAF，对未来 0–6h 预报做衰减偏差校正并叠加 TAF 预警。</p>
       <p>分机型精准评估：内置 10 类专属参演机型气动模型，支持垂直/水平两级降级预案、向观众侧风加权、湿滑跑道折减与复合边缘风险惩罚；直升机独立采用全向风与低空切变模型。</p>
       ${warnings.length ? `<p class="warn">数据提示：${warnings.map((item) => esc(item)).join('；')}</p>` : ''}
