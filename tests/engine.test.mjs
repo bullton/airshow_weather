@@ -655,3 +655,59 @@ test('analyzeAllModels: produces consensus with multi-model agreement on schedul
   assert.equal(bayi.agreement.total, 5);
   assert.equal(bayi.agreement.fullCount, 5);
 });
+
+test('Ground-Truth Replay: Dec 11 cold-air sub-cloud scud keeps 1000m+ ceiling for vertical jets while penalizing photo quality & Knights/Navy', () => {
+  // Dec 11 real weather: cool northerly 17.5/16.2C (T-Td=1.3C), CAPE=0, light rain evaporation scud FEW006/SCT015,
+  // dry 925/900hPa layer with true BKN deck >1000m (VMMC BKN045 = 1372m).
+  const dec11Ceil = deriveCeiling({
+    temp: 17.5,
+    dewp: 16.2,
+    humidity: 92,
+    windDir: 360,
+    precip: 0.4,
+    showers: 0.4,
+    code: 80,
+    cape: 0,
+    cloud: 100,
+    lowCloud: 75,
+    midCloud: 80,
+    visKm: 8.0,
+    rh975: 96, gh975: 320,
+    rh950: 94, gh950: 540,
+    rh925: 81, gh925: 760,
+    rh900: 72, gh900: 990,
+    rh850: 90, gh850: 1460,
+  });
+  assert.ok(dec11Ceil.ceilingM == null || dec11Ceil.ceilingM >= 1000, `Dec 11 true ceiling must be >=1000m, got ${dec11Ceil.ceilingM}m`);
+  assert.equal(dec11Ceil.hasLowScud, true, 'Dec 11 must flag low evaporative scud');
+  assert.ok(dec11Ceil.scatteredBaseM <= 350, `Expected low scud base <=350m, got ${dec11Ceil.scatteredBaseM}m`);
+
+  const dec11Fc = makeDayForecast('2026-12-11', {
+    default: {
+      temperature_2m: 17.5,
+      dew_point_2m: 16.2,
+      relative_humidity_2m: 92,
+      precipitation: 0.3,
+      weather_code: 80,
+      cape: 0,
+      cloud_cover: 100,
+      cloud_cover_low: 75,
+      cloud_cover_mid: 85,
+      visibility: 18000, // NWP over-optimistic visibility should be capped by high-humidity rain mist
+      wind_speed_10m: 20,
+      wind_gusts_10m: 34,
+      wind_direction_10m: 5,
+      relative_humidity_975hPa: 96,
+      relative_humidity_950hPa: 94,
+      relative_humidity_925hPa: 81,
+      relative_humidity_900hPa: 72,
+      relative_humidity_850hPa: 90,
+    },
+  });
+  const dec11Day = evaluateDayComprehensive('2026-12-11', buildAnalyzedHours(dec11Fc), { viewKey: 'mixed' });
+  const warriors = dec11Day.modelSummaries.heavy_jet_team;
+  const knights = dec11Day.modelSummaries.trainer_jet_team;
+  assert.ok(warriors.score >= 70, `Warriors should be flyable/vertical on Dec 11 (got ${warriors.score})`);
+  assert.ok(knights.score < warriors.score, `Knights (${knights.score}) should be more restricted by low scud/mist than Warriors (${warriors.score})`);
+  assert.ok(dec11Day.photoScore <= 55, `Dec 11 hazy scud photoScore should be poor (<=55), got ${dec11Day.photoScore}`);
+});

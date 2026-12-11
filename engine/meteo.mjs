@@ -41,11 +41,11 @@ export const WX_TEXT = {
 };
 
 export const PRESSURE_LEVELS = [
-  { hpa: 975, rhKey: 'rh975', ghKey: 'gh975', rhCrit: 93, stdAlt: 320 },
-  { hpa: 950, rhKey: 'rh950', ghKey: 'gh950', rhCrit: 91, stdAlt: 540 },
-  { hpa: 925, rhKey: 'rh925', ghKey: 'gh925', rhCrit: 89, stdAlt: 760 },
-  { hpa: 900, rhKey: 'rh900', ghKey: 'gh900', rhCrit: 88, stdAlt: 990 },
-  { hpa: 850, rhKey: 'rh850', ghKey: 'gh850', rhCrit: 86, stdAlt: 1460 },
+  { hpa: 975, rhKey: 'rh975', ghKey: 'gh975', rhCrit: 96, stdAlt: 320 },
+  { hpa: 950, rhKey: 'rh950', ghKey: 'gh950', rhCrit: 95, stdAlt: 540 },
+  { hpa: 925, rhKey: 'rh925', ghKey: 'gh925', rhCrit: 92, stdAlt: 760 },
+  { hpa: 900, rhKey: 'rh900', ghKey: 'gh900', rhCrit: 90, stdAlt: 990 },
+  { hpa: 850, rhKey: 'rh850', ghKey: 'gh850', rhCrit: 88, stdAlt: 1460 },
 ];
 
 export function num(value) {
@@ -111,27 +111,43 @@ export function deriveCeiling(row) {
   const code = num(row.code) ?? 0;
   const pblHeight = num(row.pblHeight);
   const pressureMsl = num(row.pressureMsl);
+  const cape = num(row.cape) ?? 0;
+  const windDir = num(row.windDir);
+  const isColdNortherly = temp != null && temp < 20.5 && windDir != null && (windDir >= 315 || windDir <= 45);
 
   const lcl = temp != null && dewp != null
     ? clamp(Math.round(125 * Math.max(0, temp - dewp)), 60, 4500)
     : null;
 
+  const pack = (res) => {
+    const hasLowScud = Boolean(
+      res.scatteredBaseM != null
+      && res.scatteredBaseM <= 450
+      && (res.ceilingM == null || res.ceilingM >= res.scatteredBaseM + 180),
+    );
+    return { ...res, hasLowScud };
+  };
+
   if ([45, 48].includes(code) || (visKm != null && visKm < 1.2)) {
     const fogCeiling = clamp(Math.round((visKm ?? 0.8) * 110), 60, 180);
-    return {
+    return pack({
       ceilingM: fogCeiling,
       scatteredBaseM: fogCeiling,
       ceilingType: 'OVC',
       ceilingSource: 'fog-cap',
       lcl,
-    };
+    });
   }
 
-  // Scan pressure levels for BKN/OVC saturation base
-  // In warm/humid South China marine boundary layers, 975 hPa (~300m) often reaches >93% RH with only FEW scud;
-  // only accept 975 hPa as a solid ceiling if lowCloud >= 60% or surface LCL <= 350m.
+  // Scan pressure levels for BKN/OVC saturation base.
+  // Distinguish shallow sub-cloud rain-evaporation scud (975/950 hPa wet while 925/900 hPa are dry, e.g. Dec 11
+  // VMMC FEW006 SCT015 BKN045) from a genuine deep stratus deck!
+  const rh925 = num(row.rh925);
+  const rh900 = num(row.rh900);
+  const upperDry = rh925 != null && rh925 < 88 && (rh900 == null || rh900 < 86);
   let plBase = null;
   let plMidLowBase = null;
+  let scudPlBase = null;
   let plSamples = 0;
   let prev = null;
   for (const level of PRESSURE_LEVELS) {
@@ -145,9 +161,13 @@ export function deriveCeiling(row) {
         const ratio = (level.rhCrit - prev.rh) / (rh - prev.rh);
         crossing = Math.round(prev.alt + (alt - prev.alt) * clamp(ratio, 0, 1));
       }
-      if (level.hpa >= 975) {
-        if ((lowCloud != null && lowCloud >= 60) || (lcl != null && lcl <= 350)) {
+      if (level.hpa >= 950 && upperDry && (visKm == null || visKm >= 3.0)) {
+        if (scudPlBase == null) scudPlBase = crossing;
+      } else if (level.hpa >= 975) {
+        if ((lowCloud != null && lowCloud >= 65) || (lcl != null && lcl <= 320 && !isColdNortherly)) {
           if (plBase == null) plBase = crossing;
+        } else if (scudPlBase == null) {
+          scudPlBase = crossing;
         }
       } else if (plBase == null) {
         plBase = crossing;
@@ -159,14 +179,21 @@ export function deriveCeiling(row) {
     prev = { alt, rh, rhCrit: level.rhCrit };
   }
 
-  // 1. Sub-grid convective / active shower cloud base ("天开阳但云底极低" — e.g., Dec 8 morning!)
-  // Global NWP models report low grid-scale cloud_cover_low (5-20%) during convective showers,
-  // yet active cumulus/shower bases sit right at LCL (often 100-380m in humid coastal air).
+  // 1. Sub-grid convective / active shower cloud base ("天开阳但云底极低" — e.g., Dec 8 warm-sector showers!)
+  // IMPORTANT: Distinguish warm-sector surface-based convection (CAPE >= 80 or warm air >= 21C) & heavy downpours
+  // from post-frontal cold-air stratiform rain (e.g., Dec 11: 17/16C, CAPE ~0, northerly flow), where sub-cloud
+  // rain evaporation collapses surface T-Td to 1C (creating FEW/SCT scud at 150-450m) while the real BKN/OVC deck
+  // sits up at 1000-1400m!
   const precip = num(row.precip) ?? 0;
   const showers = num(row.showers) ?? 0;
   const isConvectiveShower = [80, 81, 82, 95, 96, 99].includes(code) || showers >= 0.25;
-  const isMeasurableRain = [53, 55, 61, 63, 65, 66, 67].includes(code) && precip >= 0.5;
-  if ((isConvectiveShower || isMeasurableRain) && lcl != null) {
+  const isSurfaceConvective = [95, 96, 99].includes(code)
+    || (isConvectiveShower && (cape >= 80 || (temp != null && temp >= 21 && !isColdNortherly)));
+  const isHeavyDownpour = precip >= 3.5 || ([65, 67, 82].includes(code) && precip >= 2.0);
+  const isColdStratiformRain = !isSurfaceConvective && !isHeavyDownpour
+    && (precip >= 0.3 || [51, 53, 55, 61, 63, 80, 81].includes(code));
+
+  if ((isSurfaceConvective || isHeavyDownpour) && lcl != null) {
     const convBase = clamp(
       pblHeight != null && pblHeight >= 100 && pblHeight < lcl + 120
         ? Math.round(lcl * 0.7 + pblHeight * 0.3)
@@ -176,30 +203,66 @@ export function deriveCeiling(row) {
     );
     const hasSignificantCloud = (totalCloud == null || totalCloud >= 25) || precip >= 0.7 || isConvectiveShower;
     if (hasSignificantCloud) {
-      return {
+      return pack({
         ceilingM: convBase,
         scatteredBaseM: convBase,
-        ceilingType: isConvectiveShower ? 'CU/CB' : 'BKN',
+        ceilingType: isSurfaceConvective ? 'CU/CB' : 'BKN',
         ceilingSource: 'convective-lcl',
         lcl,
-      };
+      });
     }
+  }
+
+  // 1b. Cold-air / stratiform sub-cloud rain evaporation regime (e.g., Dec 11: real BKN deck 1000m+, low scud 150-450m)
+  if (isColdStratiformRain && isColdNortherly) {
+    const scudBase = lcl != null ? clamp(Math.min(lcl, scudPlBase ?? lcl), 100, 500) : scudPlBase;
+    if (visKm != null && visKm < 2.5) {
+      const cap = clamp(Math.round(visKm * 140), 80, 340);
+      return pack({
+        ceilingM: cap,
+        scatteredBaseM: Math.min(scudBase ?? cap, cap),
+        ceilingType: 'OVC',
+        ceilingSource: 'vis-cap',
+        lcl,
+      });
+    }
+    const trueDeck = plMidLowBase
+      ?? plBase
+      ?? (lowCloud != null && lowCloud >= 75 ? (visKm != null && visKm < 5 ? 650 : 900) : (totalCloud != null && totalCloud >= 80 ? 1100 : null));
+    return pack({
+      ceilingM: trueDeck != null ? clamp(Math.round(trueDeck), 450, 2400) : null,
+      scatteredBaseM: scudBase,
+      ceilingType: trueDeck != null ? (lowCloud != null && lowCloud >= 85 ? 'OVC' : 'BKN') : 'SCT',
+      ceilingSource: plMidLowBase != null || plBase != null ? 'stratiform-scud' : 'cold-rain-scud',
+      lcl,
+    });
   }
 
   // 2. Low-cloud BKN / OVC (>= 50% coverage) => genuine stratiform aviation ceiling
   if (lowCloud != null && lowCloud >= 50) {
     let ceilingM = null;
     let source = 'lcl-bkn';
+    let scudBase = null;
 
     if (plBase != null) {
       source = 'pressure-level';
-      if (lcl != null && lcl < plBase && lowCloud >= 65 && (visKm == null || visKm < 12)) {
+      if (lcl != null && lcl < plBase && lowCloud >= 65 && (visKm == null || visKm < 12) && !(isColdNortherly && precip >= 0.2)) {
         ceilingM = Math.round(plBase * 0.65 + lcl * 0.35);
       } else {
         ceilingM = plBase;
+        if (lcl != null && lcl < plBase - 180) scudBase = lcl;
       }
+    } else if (plSamples >= 2 && upperDry && scudPlBase != null && (visKm == null || visKm >= 3.0)) {
+      // Shallow boundary moisture under dry 925/900hPa => high BKN/mid deck with low scud, not solid 300m ceiling
+      ceilingM = midCloud != null && midCloud >= 50 ? 1400 : 1100;
+      scudBase = Math.min(scudPlBase, lcl ?? scudPlBase);
+      source = 'pressure-scud';
     } else if (lcl != null) {
-      if (pblHeight != null && pblHeight >= 120 && pblHeight < lcl && lowCloud >= 65) {
+      if (isColdStratiformRain && lcl < 300 && (visKm == null || visKm >= 4.0)) {
+        ceilingM = 850;
+        scudBase = lcl;
+        source = 'stratiform-scud';
+      } else if (pblHeight != null && pblHeight >= 120 && pblHeight < lcl && lowCloud >= 65) {
         ceilingM = Math.round(lcl * 0.55 + pblHeight * 0.45);
         source = 'lcl-pbl';
       } else {
@@ -216,83 +279,83 @@ export function deriveCeiling(row) {
     }
 
     ceilingM = clamp(Math.round(ceilingM), 60, 3200);
-    return {
+    return pack({
       ceilingM,
-      scatteredBaseM: ceilingM,
+      scatteredBaseM: scudBase != null ? clamp(Math.round(scudBase), 80, ceilingM) : ceilingM,
       ceilingType: lowCloud >= 85 ? 'OVC' : 'BKN',
       ceilingSource: source,
       lcl,
-    };
+    });
   }
 
   // 3. Overcast total sky (>= 85%) with light trace drizzle but lowCloud < 50% (e.g., Dec 7 mid-low BKN025-040 = 750-1200m!)
   if (totalCloud != null && totalCloud >= 85 && (code >= 51 || (lowCloud != null && lowCloud >= 20))) {
     const deckBase = plMidLowBase ?? (lcl != null ? clamp(Math.round(Math.max(lcl, 680)), 650, 1400) : 900);
-    return {
+    return pack({
       ceilingM: clamp(deckBase, 450, 2400),
-      scatteredBaseM: lcl != null && lowCloud != null && lowCloud >= 20 ? clamp(lcl, 180, deckBase) : null,
+      scatteredBaseM: lcl != null && lowCloud != null && lowCloud >= 20 ? clamp(lcl, 120, deckBase) : null,
       ceilingType: 'BKN',
       ceilingSource: plMidLowBase != null ? 'pressure-stratiform' : 'overcast-deck',
       lcl,
-    };
+    });
   }
 
   // Heavy mist / low visibility without high lowCloud report
   if (visKm != null && visKm < 2.5) {
     const visCap = clamp(Math.round(Math.min(lcl ?? 320, visKm * 150)), 80, 360);
-    return {
+    return pack({
       ceilingM: visCap,
       scatteredBaseM: visCap,
       ceilingType: 'BKN',
       ceilingSource: 'vis-cap',
       lcl,
-    };
+    });
   }
 
   // Scattered low cloud (25% - 49%): SCT base affects viewing & vertical penetration, not a hard BKN ceiling
   if (lowCloud != null && lowCloud >= 25) {
-    const sctBase = clamp(Math.round(plBase ?? lcl ?? 900), 120, 2600);
+    const sctBase = clamp(Math.round(scudPlBase ?? plBase ?? lcl ?? 900), 120, 2600);
     const hasMidCeiling = midCloud != null && midCloud >= 60;
-    return {
+    return pack({
       ceilingM: hasMidCeiling ? 2400 : null,
       scatteredBaseM: sctBase,
       ceilingType: hasMidCeiling ? 'BKN-MID' : 'SCT',
       ceilingSource: plBase != null ? 'pressure-sct' : 'lcl-sct',
       lcl,
-    };
+    });
   }
 
   // Few / Clear low cloud (< 25%): do NOT fabricate a low ceiling from LCL!
   if (plSamples >= 2 && plBase != null && plBase <= 1600 && (lowCloud == null || lowCloud >= 18)) {
     const rhLowSat = PRESSURE_LEVELS.some((lv) => (num(row[lv.rhKey]) ?? 0) >= 97);
     if (rhLowSat) {
-      return {
+      return pack({
         ceilingM: clamp(plBase, 120, 2000),
         scatteredBaseM: clamp(plBase, 120, 2000),
         ceilingType: 'BKN',
         ceilingSource: 'pressure-sat',
         lcl,
-      };
+      });
     }
   }
 
   if (midCloud != null && midCloud >= 65) {
-    return {
+    return pack({
       ceilingM: 2400,
       scatteredBaseM: null,
       ceilingType: 'BKN-MID',
       ceilingSource: 'mid-cloud',
       lcl,
-    };
+    });
   }
 
-  return {
+  return pack({
     ceilingM: null,
     scatteredBaseM: null,
     ceilingType: lowCloud != null && lowCloud >= 10 ? 'FEW' : 'CLR',
     ceilingSource: 'clear',
     lcl,
-  };
+  });
 }
 
 export function computeWindMetrics(row, runwayHeading = RUNWAY_HEADING) {
@@ -402,6 +465,22 @@ export function applyMarineFogAdjustment(row) {
         ? `珠江口海雾隐患（温露差 ${spread.toFixed(1)}°C，海风偏弱，能见度保守下调至 ${adjusted.toFixed(1)}km）`
         : `珠江口海雾/轻雾高发组合（温露差 ${spread.toFixed(1)}°C）`,
     };
+  }
+
+  // Sub-cloud rain-evaporation / near-saturated boundary mist cap (e.g., Dec 11: 17/16°C northerly rain where
+  // GFS/UKMO still report 18-24km visibility while real coastal METAR visibility sits at 6-9km with hazy air).
+  const precip = num(row.precip) ?? 0;
+  const code = num(row.code) ?? 0;
+  if (spread <= 1.8 && (humidity == null || humidity >= 90) && (precip >= 0.1 || code >= 51)) {
+    const mistCap = round(4.8 + spread * 2.4, 1);
+    if (visKm != null && visKm > mistCap) {
+      return {
+        visKm: mistCap,
+        rawVisKm: visKm,
+        marineFogRisk: false,
+        marineFogNote: `底层高湿雨雾修正（温露差 ${spread.toFixed(1)}°C，能见度下调至 ${mistCap.toFixed(1)}km）`,
+      };
+    }
   }
 
   return { visKm, rawVisKm: visKm, marineFogRisk: false, marineFogNote: null };
@@ -586,6 +665,7 @@ export function recomputeDerivedHour(hour) {
   hour.ceiling = ceil.ceilingM;
   hour.ceilingM = ceil.ceilingM;
   hour.scatteredBaseM = ceil.scatteredBaseM;
+  hour.hasLowScud = Boolean(ceil.hasLowScud);
   hour.ceilingType = ceil.ceilingType;
   hour.ceilingSource = ceil.ceilingSource;
   hour.cw = windMetrics;
@@ -643,6 +723,7 @@ function sampleInstant(dayHours, minuteOfDay) {
   return {
     ceilingM,
     scatteredBaseM,
+    hasLowScud: Boolean(cur.hasLowScud || (frac > 0.35 && next.hasLowScud)),
     visKm: round(interpNumeric(cur.visKm, next.visKm, frac), 2),
     wind: round(interpNumeric(cur.wind, next.wind, frac), 1),
     windDir: round(interpAngle(cur.windDir, next.windDir, frac), 1),
@@ -771,6 +852,7 @@ export function extractShowWindowMetrics(dayHours, startMin, endMin) {
   return {
     ceilingM: ceilingM != null ? Math.round(ceilingM) : null,
     scatteredBaseM: scatteredBaseM != null ? Math.round(scatteredBaseM) : null,
+    hasLowScud: Boolean(s?.hasLowScud || m.hasLowScud || e?.hasLowScud),
     ceilingType,
     visKm: visKm != null ? round(visKm, 1) : null,
     wind,

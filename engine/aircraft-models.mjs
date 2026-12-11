@@ -63,8 +63,9 @@ export const AIRCRAFT_MODELS = {
     heavyWetCrosswindFactor: 0.74,
     hasSmoke: true,
     hasVaporEffect: true,
+    scudSensitivity: 0.18,
     fullEnvelope: {
-      ceiling: { ideal: 1800, limit: 1500, abort: 950 },
+      ceiling: { ideal: 1500, limit: 1100, abort: 780 },
       vis: { ideal: 9.5, limit: 7.5, abort: 4.5 },
       gust: { ideal: 34, limit: 44, abort: 56 },
       crosswind: { ideal: 16, limit: 22, abort: 28 },
@@ -101,8 +102,9 @@ export const AIRCRAFT_MODELS = {
     heavyWetCrosswindFactor: 0.72,
     hasSmoke: true,
     hasVaporEffect: true,
+    scudSensitivity: 0.18,
     fullEnvelope: {
-      ceiling: { ideal: 1500, limit: 1200, abort: 800 },
+      ceiling: { ideal: 1350, limit: 1000, abort: 700 },
       vis: { ideal: 9.5, limit: 7.5, abort: 4.5 },
       gust: { ideal: 30, limit: 40, abort: 52 },
       crosswind: { ideal: 14, limit: 19, abort: 25 },
@@ -139,6 +141,8 @@ export const AIRCRAFT_MODELS = {
     heavyWetCrosswindFactor: 0.70,
     hasSmoke: true,
     hasVaporEffect: false,
+    scudSensitivity: 0.70,
+    tafSensitivity: 1.15,
     fullEnvelope: {
       ceiling: { ideal: 1400, limit: 1100, abort: 750 },
       vis: { ideal: 9.0, limit: 7.0, abort: 4.2 },
@@ -177,6 +181,8 @@ export const AIRCRAFT_MODELS = {
     heavyWetCrosswindFactor: 0.72,
     hasSmoke: false,
     hasVaporEffect: true,
+    scudSensitivity: 0.55,
+    tafSensitivity: 1.15,
     fullEnvelope: {
       ceiling: { ideal: 1300, limit: 1000, abort: 650 },
       vis: { ideal: 7.5, limit: 5.5, abort: 3.2 },
@@ -215,6 +221,8 @@ export const AIRCRAFT_MODELS = {
     heavyWetCrosswindFactor: 0.76,
     hasSmoke: false,
     hasVaporEffect: true,
+    scudSensitivity: 0.55,
+    tafSensitivity: 1.15,
     fullEnvelope: {
       ceiling: { ideal: 1300, limit: 1000, abort: 650 },
       vis: { ideal: 7.5, limit: 5.5, abort: 3.2 },
@@ -253,6 +261,8 @@ export const AIRCRAFT_MODELS = {
     heavyWetCrosswindFactor: 0.74,
     hasSmoke: false,
     hasVaporEffect: false,
+    scudSensitivity: 0.55,
+    tafSensitivity: 1.15,
     flatEnvelope: {
       ceiling: { ideal: 600, limit: 450, abort: 240 },
       vis: { ideal: 6.5, limit: 5.0, abort: 2.5 },
@@ -281,6 +291,8 @@ export const AIRCRAFT_MODELS = {
     heavyWetCrosswindFactor: 1.0,
     hasSmoke: false,
     hasVaporEffect: false,
+    scudSensitivity: 0.55,
+    tafSensitivity: 1.15,
     flatEnvelope: {
       ceiling: { ideal: 320, limit: 220, abort: 120 },
       vis: { ideal: 5.5, limit: 4.0, abort: 1.8 },
@@ -308,6 +320,8 @@ export const AIRCRAFT_MODELS = {
     heavyWetCrosswindFactor: 0.74,
     hasSmoke: false,
     hasVaporEffect: false,
+    scudSensitivity: 0.55,
+    tafSensitivity: 1.15,
     flatEnvelope: {
       ceiling: { ideal: 500, limit: 350, abort: 180 },
       vis: { ideal: 6.0, limit: 4.5, abort: 2.0 },
@@ -335,6 +349,8 @@ export const AIRCRAFT_MODELS = {
     heavyWetCrosswindFactor: 0.70,
     hasSmoke: false,
     hasVaporEffect: false,
+    scudSensitivity: 0.55,
+    tafSensitivity: 1.15,
     flatEnvelope: {
       ceiling: { ideal: 420, limit: 300, abort: 140 },
       vis: { ideal: 5.0, limit: 3.5, abort: 1.5 },
@@ -362,6 +378,8 @@ export const AIRCRAFT_MODELS = {
     heavyWetCrosswindFactor: 0.72,
     hasSmoke: false,
     hasVaporEffect: false,
+    scudSensitivity: 0.55,
+    tafSensitivity: 1.15,
     flatEnvelope: {
       ceiling: { ideal: 420, limit: 300, abort: 150 },
       vis: { ideal: 5.5, limit: 4.0, abort: 1.8 },
@@ -519,6 +537,25 @@ function evaluateEnvelope(metrics, model, envelope, isFullVertical) {
     }
   }
 
+  // 2b. Sub-cloud low scud / fractus under a higher true ceiling (e.g., Dec 11: BKN 1000m+ with 150-450m scud & high humidity)
+  // Heavy/fighter teams can still climb through gaps for vertical maneuvers, whereas foreign light teams (Knights)
+  // and external-base naval transit flights are significantly more conservative when low scud + high moisture coexist.
+  if (metrics.hasLowScud && metrics.scatteredBaseM != null && metrics.scatteredBaseM <= 450) {
+    const spread = metrics.temp != null && metrics.dewp != null ? Math.max(0, metrics.temp - metrics.dewp) : null;
+    const dampMul = spread != null && spread <= 2.2 ? 1.0 : 0.72;
+    const scudSens = model.scudSensitivity ?? 0.20;
+    const baseDepthStress = clamp((450 - metrics.scatteredBaseM) / 300, 0.25, 1.0);
+    const scudStress = round(baseDepthStress * scudSens * dampMul, 3);
+    if (scudStress >= 0.16) {
+      pushFactor(
+        'ceiling',
+        scudStress,
+        `底层碎云 ${Math.round(metrics.scatteredBaseM)}m + 高湿水汽（对编队/转场能见窗口有扰动）`,
+        `碎云 ${Math.round(metrics.scatteredBaseM)}m`,
+      );
+    }
+  }
+
   // 3. Visibility
   if (metrics.visKm != null && envelope.vis) {
     const s = lowLimitStress(metrics.visKm, envelope.vis);
@@ -665,6 +702,7 @@ function evaluateEnvelope(metrics, model, envelope, isFullVertical) {
   }
 
   // 12. Regional TAF alert overlay (distance-weighted: VMMC 23km near-field vs VHHH/ZGSZ 60-65km east downstream)
+  const tafSens = model.tafSensitivity ?? 1.0;
   let bestTaf = null;
   for (const alert of metrics.tafAlerts || []) {
     const isNear = alert.station === 'VMMC';
@@ -672,13 +710,13 @@ function evaluateEnvelope(metrics, model, envelope, isFullVertical) {
     const tagPrefix = isNear ? 'VMMC' : '远场';
     let candidate = null;
     if (alert.type === 'ts') {
-      candidate = { stress: round(0.62 * distScale, 2), detail: alert.label, valueText: `${tagPrefix}TAF雷暴` };
+      candidate = { stress: round(clamp(0.62 * distScale * tafSens, 0, 0.95), 2), detail: alert.label, valueText: `${tagPrefix}TAF雷暴` };
     } else if (alert.type === 'heavyRain') {
-      candidate = { stress: round(0.48 * distScale, 2), detail: alert.label, valueText: `${tagPrefix}TAF强雨` };
+      candidate = { stress: round(clamp(0.42 * distScale * tafSens, 0, 0.85), 2), detail: alert.label, valueText: `${tagPrefix}TAF强雨` };
     } else if (alert.type === 'lowCeiling' && envelope.ceiling && alert.ceilingM < envelope.ceiling.limit) {
-      candidate = { stress: round(0.46 * distScale, 2), detail: alert.label, valueText: `${tagPrefix}TAF低云` };
+      candidate = { stress: round(clamp(0.44 * distScale * tafSens, 0, 0.85), 2), detail: alert.label, valueText: `${tagPrefix}TAF低云` };
     } else if (alert.type === 'lowVis' && envelope.vis && alert.visKm < envelope.vis.limit) {
-      candidate = { stress: round(0.46 * distScale, 2), detail: alert.label, valueText: `${tagPrefix}TAF低能见` };
+      candidate = { stress: round(clamp(0.44 * distScale * tafSens, 0, 0.85), 2), detail: alert.label, valueText: `${tagPrefix}TAF低能见` };
     }
     if (candidate && (!bestTaf || candidate.stress > bestTaf.stress)) bestTaf = candidate;
   }
@@ -707,8 +745,14 @@ function evaluateEnvelope(metrics, model, envelope, isFullVertical) {
 
 function buildViewingNotes(metrics, model, level) {
   const notes = [];
-  if (model.hasVertical && metrics.ceilingType === 'SCT' && metrics.scatteredBaseM != null && metrics.scatteredBaseM < 1300) {
+  const spread = metrics.temp != null && metrics.dewp != null ? Math.max(0, metrics.temp - metrics.dewp) : null;
+  if (metrics.hasLowScud && metrics.scatteredBaseM != null) {
+    notes.push(`底层碎云 ${Math.round(metrics.scatteredBaseM)}m 多，易遮挡拍摄`);
+  } else if (model.hasVertical && metrics.ceilingType === 'SCT' && metrics.scatteredBaseM != null && metrics.scatteredBaseM < 1300) {
     notes.push(`疏云 ${Math.round(metrics.scatteredBaseM)}m 易短时穿云`);
+  }
+  if (spread != null && spread <= 2.0 && (metrics.humidity == null || metrics.humidity >= 88)) {
+    notes.push('底层水汽厚重，通透度差、出片发灰');
   }
   if (model.hasSmoke && ((metrics.wind ?? 0) >= 28 || (metrics.gust ?? 0) >= 36)) {
     notes.push('风速偏大，彩烟易散');
@@ -734,6 +778,109 @@ function buildViewingNotes(metrics, model, level) {
     notes.push('已融合实况校准');
   }
   return notes.slice(0, 3);
+}
+
+/**
+ * 独立评估“观演/摄影出片质量”（0–100）：与“能否安全起飞”解耦。
+ * 区分“飞了垂直科目但底层水汽重+碎云挡机、拍照很差”（如 12/11）与“开阳通透但云底偏低砍半”（如 12/08）。
+ */
+export function computePhotoQuality(hours) {
+  if (!Array.isArray(hours) || !hours.length) {
+    return { score: null, label: '无数据', reasons: [] };
+  }
+  let scoreSum = 0;
+  let hazeHits = 0;
+  let scudHits = 0;
+  let overcastHits = 0;
+  let rainHits = 0;
+  let smokeWindHits = 0;
+
+  for (const h of hours) {
+    let s = 100;
+    const vis = h.visKm;
+    const spread = h.temp != null && h.dewp != null ? Math.max(0, h.temp - h.dewp) : null;
+    const rh = h.humidity;
+    const cloud = h.cloud;
+    const lowCloud = h.lowCloud;
+    const precip = h.precip ?? 0;
+    const gust = h.gust ?? h.wind ?? 0;
+
+    // 1. Visibility & atmospheric clarity (most important for telephoto airshow photography)
+    if (vis != null) {
+      if (vis < 3) s -= 42;
+      else if (vis < 5) s -= 30;
+      else if (vis < 8) s -= 18;
+      else if (vis < 12) s -= 9;
+      else if (vis < 16) s -= 3;
+    }
+
+    // 2. Near-surface moisture / haze (T - Td <= 2C makes long-lens shots milky gray even if vis ~8-10km!)
+    if ((spread != null && spread <= 1.5) || (rh != null && rh >= 92)) {
+      s -= 22;
+      hazeHits += 1;
+    } else if ((spread != null && spread <= 2.5) || (rh != null && rh >= 85)) {
+      s -= 12;
+      hazeHits += 1;
+    } else if (spread != null && spread <= 3.5) {
+      s -= 5;
+    }
+
+    // 3. Low scud / scattered cloud obstruction (150-450m fractus blocking aircraft)
+    if (h.hasLowScud || (h.scatteredBaseM != null && h.scatteredBaseM <= 420 && (lowCloud ?? 0) >= 25)) {
+      s -= 16;
+      scudHits += 1;
+    } else if (h.ceilingM != null && h.ceilingM <= 450) {
+      s -= 10;
+    }
+
+    // 4. Sky brightness / sunlight contrast (clear/partly sunny >> solid gray overcast)
+    if (cloud != null) {
+      if (cloud >= 92) {
+        s -= 14;
+        overcastHits += 1;
+      } else if (cloud >= 75) {
+        s -= 8;
+      } else if (cloud <= 45) {
+        s += 4;
+      }
+    }
+
+    // 5. Rain & strong wind dispersing display smoke
+    if (precip >= 1.5) {
+      s -= 24;
+      rainHits += 1;
+    } else if (precip >= 0.3) {
+      s -= 12;
+      rainHits += 1;
+    } else if (precip > 0) {
+      s -= 5;
+    }
+    if (gust >= 42) {
+      s -= 10;
+      smokeWindHits += 1;
+    } else if (gust >= 34) {
+      s -= 4;
+    }
+
+    scoreSum += clamp(Math.round(s), 0, 100);
+  }
+
+  const score = Math.round(scoreSum / hours.length);
+  const label = score >= 82 ? '出片极佳'
+    : score >= 68 ? '出片良好'
+      : score >= 52 ? '出片一般'
+        : score >= 36 ? '出片偏差'
+          : '出片极差';
+
+  const reasons = [];
+  const half = Math.ceil(hours.length * 0.4);
+  if (hazeHits >= half) reasons.push('底层水汽重/发灰');
+  if (scudHits >= half) reasons.push('低碎云多易挡机');
+  if (rainHits >= half) reasons.push('降水影响通透度');
+  if (overcastHits >= Math.ceil(hours.length * 0.7)) reasons.push('全阴无阳光反差');
+  if (smokeWindHits >= half) reasons.push('大风彩烟易散');
+
+  return { score, label, reasons };
 }
 
 /**
@@ -1178,12 +1325,17 @@ export function evaluateDayComprehensive(date, dayHours, viewKey = 'mixed', allM
     }
   }
 
+  const photo = computePhotoQuality(displayHours);
+
   return {
     date,
     hours: dayHours,
     displayHours,
     score,
     risk,
+    photoScore: photo.score,
+    photoLabel: photo.label,
+    photoReasons: photo.reasons,
     baseMin: bases.length ? Math.min(...bases) : null,
     baseMax: bases.length ? Math.max(...bases) : null,
     visMin: viss.length ? Math.min(...viss) : null,

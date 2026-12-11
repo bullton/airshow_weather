@@ -317,13 +317,15 @@ export function applyNowcastCalibration(hours, aviation, nowIso = new Date().toI
     : null;
 
   // Signals from surrounding airports:
-  // 1) Any low scud (FEW/SCT <= 600m) or CB blocks optimistic UPWARD ceiling bias (so VFR BKN045 won't lift ZGSD ceiling).
-  // 2) Only real convective CB, observed low BKN/OVC (<= 600m), or low SCT (<= 450m) when NWP already has cloud
-  //    triggers a downward ceiling cap — fair-weather FEW005 alone must NOT fabricate a hard BKN ceiling onto clear skies!
-  const blockPositiveCeiling = obsHasCb || (obsLowestBaseM != null && obsLowestBaseM <= 600);
+  // 1) Convective CB, observed low BKN/OVC (<= 600m), or dense low SCT (<= 350m with vis < 6km) block optimistic UPWARD ceiling bias.
+  //    By contrast, benign FEW006 scud beneath a high BKN045 (1372m) VFR deck (e.g., Dec 11) must NOT prevent lifting a false 100m NWP ceiling!
+  // 2) Only real convective CB, observed low BKN/OVC (<= 600m), or dense low SCT (<= 350m, vis < 6km) triggers a downward cap.
+  const blockPositiveCeiling = obsHasCb
+    || (obsCeilingM != null && obsCeilingM <= 600)
+    || (obsScatteredBaseM != null && obsScatteredBaseM <= 350 && obsVisKm != null && obsVisKm < 6);
   const hardLowCloudCap = obsHasCb
     || (obsCeilingM != null && obsCeilingM <= 600)
-    || (obsScatteredBaseM != null && obsScatteredBaseM <= 450 && ref.ceilingM != null);
+    || (obsScatteredBaseM != null && obsScatteredBaseM <= 350 && obsVisKm != null && obsVisKm < 6 && ref.ceilingM != null);
   let ceilingBiasM = null;
   let injectCeilingM = null;
   let ceilingCapM = null;
@@ -338,8 +340,12 @@ export function applyNowcastCalibration(hours, aviation, nowIso = new Date().toI
       ceilingCapM = Math.round(anchor + margin);
     }
   } else if (obsCeilingM != null && ref.ceilingM != null) {
-    const rawBias = Math.round(clamp(obsCeilingM - ref.ceilingM, -800, 600));
+    const rawBias = Math.round(clamp(obsCeilingM - ref.ceilingM, -800, 650));
     ceilingBiasM = blockPositiveCeiling && rawBias > 0 ? null : rawBias;
+  } else if (obsCeilingM == null && obsVisKm != null && obsVisKm >= 8 && !obsHasCb && ref.ceilingM != null && ref.ceilingM < 600) {
+    // VFR 8-10km+ with only FEW/SCT (no BKN ceiling at all, e.g., Dec 10/11 VMMC): gently lift overly pessimistic NWP ceiling
+    const target = Math.max(1000, (obsScatteredBaseM ?? 450) * 2);
+    ceilingBiasM = Math.round(clamp(target - ref.ceilingM, 0, 650));
   } else if (obsCeilingM != null && obsCeilingM <= 1500 && ref.ceilingM == null) {
     injectCeilingM = obsCeilingM;
   }

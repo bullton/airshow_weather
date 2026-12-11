@@ -215,6 +215,9 @@ export function buildBroadcastPayload(data, options = {}) {
       weekday: weekdayZh(date),
       score: day.score,
       suit: day.risk.suit,
+      photoScore: day.photoScore,
+      photoLabel: day.photoLabel,
+      photoReasons: day.photoReasons || [],
       riskLabel: day.risk.label,
       overallLevel: day.overall.level,
       overallLabel: SHOW_LEVELS[day.overall.level]?.label || '—',
@@ -291,7 +294,7 @@ export function renderBroadcastText(payload) {
 
   for (const d of payload.days) {
     lines.push('');
-    lines.push(`## ${d.date}（${d.weekday}）｜全日程加权 ${d.score} 分（${d.suit} · ${d.overallLabel}）｜置信度：${d.confidence}${d.modelSpread != null ? `（分歧 ${d.modelSpread} 分）` : ''}`);
+    lines.push(`## ${d.date}（${d.weekday}）｜飞行适飞 ${d.score} 分（${d.suit} · ${d.overallLabel}）｜观演摄影 ${d.photoScore ?? '—'} 分（${d.photoLabel || '—'}${d.photoReasons?.length ? `：${d.photoReasons.join('、')}` : ''}）｜置信度：${d.confidence}${d.modelSpread != null ? `（分歧 ${d.modelSpread} 分）` : ''}`);
     lines.push(`- 综合研判：${d.overallText}`);
     lines.push(`- 预案分布：绿(适飞) ${d.levelCounts.green} 项 / 黄绿(降级/注意) ${d.levelCounts.yellow} 项 / 橙(受限) ${d.levelCounts.orange} 项 / 红(不宜) ${d.levelCounts.red} 项`);
     const ws = d.weatherSummary;
